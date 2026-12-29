@@ -45,8 +45,12 @@ export function ServiceAreaPicker({
           {options.map((city) => (
             <label key={city}>
               <input type="checkbox" checked={cities.includes(city)}
-                onChange={(event) => setCities((current) => event.currentTarget.checked
-                  ? [...current, city] : current.length > 1 ? current.filter((item) => item !== city) : current)} />
+                onChange={(event) => {
+                  // React clears currentTarget before it runs the updater below.
+                  const { checked } = event.currentTarget;
+                  setCities((current) => checked
+                    ? [...current, city] : current.length > 1 ? current.filter((item) => item !== city) : current);
+                }} />
               <span>{cityName(city, language)}</span>
             </label>
           ))}

@@ -1251,12 +1251,16 @@ test("an author edits a request and closes it after confirming", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Изменить заявку" }));
   const form = within(screen.getByRole("dialog", { name: "Изменить заявку" }));
   fireEvent.change(form.getByLabelText(/^Бюджет, €/), { target: { value: "90" } });
+  assert.ok(!form.queryByRole("button", { name: "Онлайн" }), "a request needs a place");
+  fireEvent.click(form.getByRole("button", { name: "Вся Черногория" }));
+  fireEvent.click(form.getByRole("button", { name: "Выбрать города" }));
+  for (const city of ["Котор", "Тиват", "Котор"]) fireEvent.click(form.getByRole("checkbox", { name: city }));
   fireEvent.click(form.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => {
     if (screen.queryByRole("dialog")) throw new Error("Dialog is still open");
   });
   const saved = (await agent.get(`/api/requests/${id}`).expect(200)).body.item;
-  assert.deepEqual([saved.budget, saved.title, saved.serviceCities], [90, "Собрать шкаф", ["Бар"]]);
+  assert.deepEqual([saved.budget, saved.title, saved.serviceCities], [90, "Собрать шкаф", ["Бар", "Тиват"]]);
 
   fireEvent.click(screen.getByRole("button", { name: "Закрыть заявку" }));
   const confirm = () => within(screen.getByRole("dialog", { name: "Закрыть заявку?" }));

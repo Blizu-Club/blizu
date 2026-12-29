@@ -71,7 +71,7 @@ function EditRequest({ item, close }: { item: ServiceRequest; close: () => void 
             <input name="budget" type="number" inputMode="decimal" min={0} max={1000000} step="0.01"
               defaultValue={item.budget || ""} placeholder={tr("По договорённости")} />
           </Field>
-          <ServiceAreaPicker defaultCities={cities} defaultType={serviceAreaTypeOf(cities)} />
+          <ServiceAreaPicker defaultCities={cities} defaultType={serviceAreaTypeOf(cities)} allowOnline={false} />
         </fieldset>
         <FormError message={save.error?.message} />
         <div className="listing-editor-submit">
