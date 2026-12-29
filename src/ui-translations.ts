@@ -4,6 +4,7 @@ const translated = `
 Снять с витрины|Take off display|Ukloni iz ponude
 Вернуть на витрину|Put back on display|Vrati u ponudu
 Снято с витрины|Taken off display|Uklonjeno iz ponude
+Пауза снята. Объявление вы сняли сами, поэтому на витрине его нет.|The pause is lifted. You took the listing off display yourself, so it is not in the catalogue.|Pauza je ukinuta. Oglas ste sami uklonili, pa ga nema u katalogu.
 Снято автором|Withdrawn by the author|Povukao autor
 Объявление снято с витрины. Переписка сохранена.|The listing is off display. Your messages are kept.|Oglas je uklonjen iz ponude. Prepiska je sačuvana.
 Объявление снова в каталоге.|The listing is back in the catalogue.|Oglas je ponovo u katalogu.

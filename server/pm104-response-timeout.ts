@@ -1,4 +1,5 @@
 import type { Store } from "./db.js";
+import { isListingWithdrawn } from "./listing-withdrawal.js";
 
 const ZONE = "Europe/Podgorica";
 const WORK_START = 8;
@@ -89,7 +90,9 @@ export function recordPm104ConversationMessage(store: Store, conversationId: str
       );
       store.notify(
         thread.providerId,
-        `Объявление «${suspension.title}» снова доступно на витрине: вы ответили клиенту и возобновили приём заказов.`,
+        isListingWithdrawn(store, thread.contextId)
+          ? `Пауза с объявления «${suspension.title}» снята: вы ответили клиенту. На витрине его нет, потому что вы сняли его сами.`
+          : `Объявление «${suspension.title}» снова доступно на витрине: вы ответили клиенту и возобновили приём заказов.`,
         `/dashboard/messages/${conversationId}`,
       );
     }

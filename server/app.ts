@@ -47,7 +47,7 @@ import {
 import { registerOperatorRoutes } from "./operator.js";
 import { attachListingSources } from "./listing-sources.js";
 import { createListingEditor, isListingImageFile } from "./listing-editor.js";
-import { setListingWithdrawn } from "./listing-withdrawal.js";
+import { isListingWithdrawn, setListingWithdrawn } from "./listing-withdrawal.js";
 import { maxListingPhotoBytes, maxListingPhotos } from "../shared/listing-edit.js";
 import { createListingPreviews } from "./listing-previews.js";
 import { registerListingDealRoutes } from "./listing-deals.js";
@@ -1458,12 +1458,15 @@ export function createApp(options: AppOptions = {}) {
     );
     if (!resumed.changes)
       throw new HttpError(409, "Объявление уже активно или не находится на паузе.");
+    const withdrawn = isListingWithdrawn(store, id);
     store.notify(
       req.user!.id,
-      `Объявление «${listing.title}» снова доступно на витрине. Вы возобновили приём заказов.`,
+      withdrawn
+        ? `Пауза с объявления «${listing.title}» снята. На витрине его нет, потому что вы сняли его сами.`
+        : `Объявление «${listing.title}» снова доступно на витрине. Вы возобновили приём заказов.`,
       "/dashboard?tab=listings",
     );
-    res.json({ id, resumed: true });
+    res.json({ id, resumed: true, withdrawn });
   });
   app.patch(
     "/api/listings/:id",

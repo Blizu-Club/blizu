@@ -2,6 +2,10 @@ import { Store, now } from "./db.js";
 import { HttpError } from "./errors.js";
 import { VISIBLE_LISTING_SQL } from "./moderation.js";
 
+/** Снял ли автор объявление с витрины сам. */
+export const isListingWithdrawn = (store: Store, listingId: string) =>
+  !!store.get("SELECT listingId FROM listing_withdrawals WHERE listingId=?", listingId);
+
 /**
  * Снимает объявление с витрины или возвращает его по решению автора.
  * Скрытие оператором и снятие за пропуски ответов хранятся отдельно, поэтому

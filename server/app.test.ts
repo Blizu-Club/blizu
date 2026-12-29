@@ -2226,6 +2226,39 @@ test("an author takes a listing off display and puts it back, keeping its conver
   }
 });
 
+test("lifting a missed-reply pause leaves a listing the author took off display hidden", async () => {
+  const f = fixture();
+  try {
+    const login = async (role: string) => {
+      const agent = request.agent(f.app);
+      await agent.post("/api/auth/demo").send({ role }).expect(200);
+      return agent;
+    };
+    const [author, customer] = [await login("provider"), await login("customer")];
+    const providerId = (await author.get("/api/auth/me")).body.user.id;
+    const { id: thread } = (await customer.post("/api/listings/l-repair/conversations").send({ text: "Здравствуйте, свободны?" }).expect(201)).body;
+    const lift = {
+      reply: () => author.post(`/api/conversations/${thread}/messages`).send({ text: "Да, свободен" }).expect(201),
+      resume: () => author.post("/api/listings/l-repair/resume").send({}).expect(200),
+    };
+    for (const [name, action] of Object.entries(lift))
+      for (const withdrawn of [true, false]) {
+        f.store.run("INSERT INTO listing_response_suspensions VALUES ('l-repair',?,'Пропуски','2026-12-29',3)", providerId);
+        await author.put("/api/listings/l-repair/withdrawn").send({ withdrawn }).expect(200);
+        await action();
+        const mine = (await author.get("/api/dashboard").expect(200)).body.listings
+          .find((item: { id: string }) => item.id === "l-repair");
+        assert.deepEqual([mine.withdrawn, mine.responseSuspended], [withdrawn, false], name);
+        await request(f.app).get("/api/listings/l-repair").expect(withdrawn ? 404 : 200);
+        const { text } = f.store.get<{ text: string }>(
+          "SELECT text FROM notifications WHERE userId=? AND text LIKE '%витрине%' ORDER BY rowid DESC LIMIT 1", providerId)!;
+        assert.equal(/снова доступно на витрине/.test(text), !withdrawn, `${name}: ${text}`);
+      }
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("putting a listing back does not lift an operator hide or a missed-reply suspension", async () => {
   const f = fixture();
   try {
