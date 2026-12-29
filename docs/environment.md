@@ -35,7 +35,7 @@
 | `EMAIL_FROM` | empty | Verified sender address used by Resend. |
 | `AUTH_CODE_PEPPER` | empty | Long random server-only secret used to hash one-time login codes. |
 | `REQUIRE_CHARTER` | `true` | Require users to accept the active rules version before using member features. |
-| `CHARTER_VERSION` | `2026-12-15` | Version stored with each user's acceptance; change it to require renewed consent. |
+| `CHARTER_VERSION` | `2026-12-29` | Version stored with each user's acceptance; change it to require renewed consent. |
 | `ENABLE_DEMO` | `false` | `true` включает вымышленные данные и вход под демо-ролями, включая арбитра и оператора. Используйте только для демонстрационного окружения. |
 | `ENABLE_DELIVERY` | `false` | `true` открывает страницу международной доставки и создание новых заявок на неё. По умолчанию для MVP доступна рубрика «Помощь с заказами» в общем каталоге. Существующие заказы доступны участникам. |
 | `DELIVERY_STALE_HOURS` | `72` | Через сколько часов без обновления доставки автоматически открывать инцидент. Положительное число; проверка выполняется раз в минуту. |

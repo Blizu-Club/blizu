@@ -24,6 +24,7 @@ import type { ServiceAreaType } from "../shared/service-area";
 import { categoryName, cityName } from "./market-copy";
 import { priceFields, priceTypeLabel, type PriceType } from "../shared/listing-price";
 import type { RequestDraft } from "../shared/assistant-stream";
+import type { CharterDocument } from "../shared/charter";
 import { maxListingPhotos } from "../shared/listing-edit";
 import { prepareListingPhotos, validateListingPhotos } from "./listing-photos";
 
@@ -498,12 +499,7 @@ export function CharterConsent() {
   const [error, setError] = useState("");
   const charter = useQuery({
     queryKey: ["charter"],
-    queryFn: () => api<{
-      version: string;
-      title: string;
-      summary: string[];
-      notice: string;
-    }>("/auth/charter"),
+    queryFn: () => api<Omit<CharterDocument, "sections"> & { sections?: CharterDocument["sections"] }>("/auth/charter"),
     retry: false,
   });
   async function decline() {
@@ -548,11 +544,26 @@ export function CharterConsent() {
           <FormError message={(charter.error as Error | null)?.message ?? tr("Не удалось загрузить правила.")} />
         ) : (
           <>
-            <h3>{tr(charter.data.title)}</h3>
-            <ul className="charter-summary">
-              {charter.data.summary.map((item) => <li key={item}>{tr(item)}</li>)}
-            </ul>
-            <p className="form-hint">{tr(charter.data.notice)}</p>
+            {charter.data.sections ? (
+              <div className="charter-sections">
+                {charter.data.sections.map((section) => (
+                  <section className="charter-section" key={section.title}>
+                    <h3>{tr(section.title)}</h3>
+                    {section.paragraphs?.map((paragraph) => <p key={paragraph}>{tr(paragraph)}</p>)}
+                    {section.items && (
+                      <ol className="charter-summary">
+                        {section.items.map((item) => <li key={item}>{tr(item)}</li>)}
+                      </ol>
+                    )}
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <ul className="charter-summary">
+                {charter.data.summary.map((item) => <li key={item}>{tr(item)}</li>)}
+              </ul>
+            )}
+            {charter.data.notice && <p className="form-hint">{tr(charter.data.notice)}</p>}
             <label className="checkbox-row">
               <input
                 type="checkbox"

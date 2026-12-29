@@ -16,7 +16,7 @@ Provider identities are stored separately from the user email. A provider login 
 
 ## Rules acceptance
 
-When `REQUIRE_CHARTER=true`, the current `CHARTER_VERSION` must be accepted after every new account login before member-only API routes are available. The database stores the account, version and timestamp. Changing the version requires renewed acceptance. The current UI text is explicitly a test summary, not a legally approved Terms of Use; approve the complete legal text and privacy policy before enabling this on Production.
+When `REQUIRE_CHARTER=true`, the active `CHARTER_VERSION` must be accepted before member-only API routes are available. The database stores the account, version and timestamp. Changing the version requires renewed acceptance; acceptance of the same version is retained between logins. The rules are defined in `shared/charter.ts`; update the version whenever their content changes, and use that version in the deployment environment. The platform rules and a separate privacy policy should undergo legal review before public commercial use.
 
 ## Test-only configuration
 

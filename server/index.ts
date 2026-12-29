@@ -43,7 +43,7 @@ const { app, store, checkStaleOrders } = createApp({
   assistant,
   perplexityApiKey: process.env.PERPLEXITY_API_KEY,
   requireCharter: process.env.REQUIRE_CHARTER !== "false",
-  charterVersion: process.env.CHARTER_VERSION ?? "2026-12-15",
+  charterVersion: process.env.CHARTER_VERSION,
   emailCodePepper: process.env.AUTH_CODE_PEPPER,
   sendEmailCode,
   sendMessengerInterestEmail,

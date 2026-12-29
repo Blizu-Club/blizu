@@ -13,6 +13,7 @@ import { assistantConfig, preloadAssistant } from "./assistant.js";
 import { Store } from "./db.js";
 import { attachConversationEmailNotifications } from "./email-notifications.js";
 import { chatStreamType, readJsonLines } from "../shared/assistant-stream.js";
+import { CURRENT_CHARTER_VERSION } from "../shared/charter.js";
 
 
 test("catalog filters are applied before pagination and include a stable total", async () => {
@@ -145,6 +146,10 @@ test("providers can upload multiple photos when creating a listing", async () =>
 test("charter acceptance is required before member API access and is versioned", async () => {
   const f = fixture(true, true, undefined, true);
   f.store.run(
+    "INSERT INTO charter_acceptances (userId,version,acceptedAt) VALUES (?,?,?)",
+    "demo-customer", "2026-12-15", new Date().toISOString(),
+  );
+  f.store.run(
     "INSERT INTO requests (id,customerId,title,description,category,city,budget,kind,productUrl,origin,status,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
     "charter-private-request",
     "demo-customer",
@@ -178,9 +183,14 @@ test("charter acceptance is required before member API access and is versioned",
     const privateBefore = await agent.get("/api/requests/charter-private-request").expect(200);
     assert.deepEqual(privateBefore.body.offers, []);
     const charter = await agent.get("/api/auth/charter").expect(200);
-    assert.equal(typeof charter.body.version, "string");
+    assert.equal(charter.body.version, CURRENT_CHARTER_VERSION);
+    assert.equal(charter.body.sections.length, 3);
+    assert.equal(charter.body.sections[1].items.length, 5);
+    assert.equal(charter.body.sections[2].items.length, 3);
+    assert.equal(charter.body.notice, "");
+    assert.doesNotMatch(JSON.stringify(charter.body), /краткое описание для тестирования/);
     await agent.post("/api/auth/charter/accept")
-      .send({ version: "outdated-version" }).expect(409);
+      .send({ version: "2026-12-15" }).expect(409);
     await agent.post("/api/auth/charter/accept")
       .send({ version: charter.body.version }).expect(200, {
         ok: true,
@@ -193,7 +203,7 @@ test("charter acceptance is required before member API access and is versioned",
       f.store.get<{ count: number }>(
         "SELECT COUNT(*) count FROM charter_acceptances WHERE userId='demo-customer'",
       )?.count,
-      1,
+      2,
     );
     assert.equal(
       (await agent.get("/api/auth/me").expect(200)).body.user.charterAccepted,

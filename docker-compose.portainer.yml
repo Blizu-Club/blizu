@@ -11,6 +11,8 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:?Set the public HTTPS origin}
       ENABLE_DEMO: ${ENABLE_DEMO:-false}
       ENABLE_DELIVERY: ${ENABLE_DELIVERY:-false}
+      REQUIRE_CHARTER: ${REQUIRE_CHARTER:-true}
+      CHARTER_VERSION: ${CHARTER_VERSION:-2026-12-29}
       LLM_ENABLED: ${LLM_ENABLED:-false}
       LLM_BASE_URL: ${LLM_BASE_URL:-http://blizu-ollama:11434}
       LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
