@@ -232,6 +232,7 @@ test("passwordless email code is hashed, expires and can only be used once", asy
       .send({ email, code: sent[0].code }).expect(200);
     assert.equal(verified.body.user.email, email);
     assert.equal(verified.body.user.verified, true);
+    assert.equal(verified.body.user.city, "Сутоморе");
     await agent.post("/api/auth/email/verify")
       .send({ email, code: sent[0].code }).expect(401);
     await agent.post("/api/auth/email/start").send({ email }).expect(200);
@@ -323,6 +324,7 @@ test("Telegram login creates a verified account and can link to an authenticated
       .query(signedPayload("123456789", state!)).expect(302);
     const me = await guest.get("/api/auth/me").expect(200);
     assert.equal(me.body.user.name, "Telegram Tester");
+    assert.equal(me.body.user.city, "Сутоморе");
     assert.equal(me.body.user.verified, true);
     assert.equal(
       f.store.get<{ userId: string }>(

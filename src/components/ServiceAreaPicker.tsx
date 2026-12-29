@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CITIES } from "../../shared/types";
+import { CITIES, DEFAULT_CITY } from "../../shared/types";
 import { COASTAL_CITIES, ONLINE, expandServiceArea, type ServiceAreaType } from "../../shared/service-area";
 import { cityName } from "../market-copy";
 import { useI18n, useUiText } from "../lib";
@@ -18,7 +18,7 @@ export function ServiceAreaPicker({
   const [type, setType] = useState<ServiceAreaType>(defaultType);
   const [cities, setCities] = useState<string[]>(() => {
     const known = defaultCities.filter((city) => city !== ONLINE);
-    return known.length ? known : ["Будва"];
+    return known.length ? known : [DEFAULT_CITY];
   });
   const selected = expandServiceArea(type, cities);
   const options = CITIES.filter((city) => city !== "Вся Черногория");

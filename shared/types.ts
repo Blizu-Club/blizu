@@ -13,6 +13,8 @@ export const CITIES = [
   "Никшич",
   "Вся Черногория",
 ] as const;
+/** Подставляется, пока человек сам не выбрал город. */
+export const DEFAULT_CITY: (typeof CITIES)[number] = "Сутоморе";
 export const CATEGORIES = [
   {
     id: "all",
