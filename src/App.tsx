@@ -63,6 +63,7 @@ import { ReportModal, type ReportTarget } from "./components/ReportButton";
 import { CityPicker } from "./components/CityPicker";
 import { DesktopNavigation } from "./components/DesktopNavigation";
 
+import { ONLINE } from "../shared/service-area";
 import { catalogCities, orderHelpPath } from "./market-copy";
 
 const DiscoverPage = lazy(() => import("./DiscoverPage").then((m) => ({ default: m.DiscoverPage })));
@@ -93,6 +94,7 @@ export default function App() {
   const navigate = useNavigate();
   const [authOpen, setAuthOpen] = useState(false);
   const [googleEmailExists, setGoogleEmailExists] = useState(false);
+  const [googleAccountBlocked, setGoogleAccountBlocked] = useState(false);
   const [report, setReport] = useState<ReportTarget | null>(null);
   const [create, setCreate] = useState<{
     kind: CreateKind;
@@ -334,6 +336,10 @@ export default function App() {
       setGoogleEmailExists(true);
       setAuthOpen(true);
     }
+    if (authError === "account_blocked") {
+      setGoogleAccountBlocked(true);
+      setAuthOpen(true);
+    }
     params.delete("auth");
     params.delete("auth_error");
     navigate(
@@ -448,7 +454,9 @@ export default function App() {
               summary={
                 activeCatalogCities.length > 1
                   ? `${tr("Выбрано")} ${activeCatalogCities.length}`
-                  : undefined
+                  : activeCatalogCities[0] === ONLINE
+                    ? tr(ONLINE)
+                    : undefined
               }
               onChange={setCity}
             />
@@ -820,14 +828,17 @@ export default function App() {
         <AuthModal
           demo={!!meta?.demo}
           googleEmailExists={googleEmailExists}
+          googleAccountBlocked={googleAccountBlocked}
           onClose={() => {
             setAuthOpen(false);
             setGoogleEmailExists(false);
+            setGoogleAccountBlocked(false);
             intent.current = null;
           }}
           onSuccess={() => {
             setAuthOpen(false);
             setGoogleEmailExists(false);
+            setGoogleAccountBlocked(false);
             intent.current?.();
             intent.current = null;
           }}

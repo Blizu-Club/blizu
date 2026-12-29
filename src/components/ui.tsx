@@ -33,7 +33,7 @@ import { date, euro, useI18n } from "../lib";
 import { ListingWithdrawButton } from "./ListingWithdrawButton";
 const ParticleScene = lazy(() => import("./Particles"));
 import { BrandIllustration, type IllustrationKind } from "./BrandIllustration";
-import { listingAuthor, listingCity } from "../listing-format";
+import { listingAuthor, listingCity, listingPriceLabel } from "../listing-format";
 import { categoryName, serviceAreaName } from "../market-copy";
 import { useListingFavorite } from "../listing-favorite";
 import { ListingPhoto, listingPhotos } from "./ListingPhoto";
@@ -198,6 +198,7 @@ export function ListingCard({
   const activeIndex = Math.min(photoIndex, photos.length - 1);
   const image = photos[activeIndex];
   const author = listingAuthor(listing);
+  const priceLabel = listingPriceLabel(listing);
   const initial =
     [...author].find((character) => /[\p{L}\p{N}]/u.test(character)) ?? "·";
   const { language, t } = useI18n();
@@ -320,7 +321,9 @@ export function ListingCard({
         </h3>
         <div className="listing-bottom">
           <div>
-            {listing.source ? (
+            {priceLabel ? (
+              <strong className="source-price">{tr(priceLabel)}</strong>
+            ) : listing.source ? (
               <>
                 <strong
                   className={`source-price${listing.source.priceKnown ? "" : " source-price-unlisted"}`}

@@ -12,7 +12,10 @@ export const COASTAL_CITIES = [
   "Ульцинь",
 ] as const;
 
-export type ServiceAreaType = "selected" | "coast" | "country";
+/** Стоит в объявлении вместо города, если услугу оказывают на расстоянии. */
+export const ONLINE = "Онлайн";
+
+export type ServiceAreaType = "selected" | "coast" | "country" | "online";
 
 export function normalizeServiceCities(value: unknown, fallbackCity?: string) {
   const allowed = new Set<string>(CITIES.filter((city) => city !== "Вся Черногория"));
@@ -24,12 +27,22 @@ export function normalizeServiceCities(value: unknown, fallbackCity?: string) {
 }
 
 export function expandServiceArea(type: ServiceAreaType, cities: string[]) {
+  if (type === "online") return [ONLINE];
   if (type === "country") return CITIES.filter((city) => city !== "Вся Черногория");
   if (type === "coast") return [...COASTAL_CITIES];
   return normalizeServiceCities(cities);
 }
 
+/** Определяет вид зоны по сохранённому списку: сам вид в базе не хранится. */
+export function serviceAreaTypeOf(cities: string[]): ServiceAreaType {
+  const covers = (area: string[]) =>
+    cities.length === area.length && area.every((city) => cities.includes(city));
+  if (cities.includes("Вся Черногория") || covers(expandServiceArea("country", []))) return "country";
+  return covers(expandServiceArea("coast", [])) ? "coast" : "selected";
+}
+
 export function serviceAreaLabel(type: ServiceAreaType, cities: string[]) {
+  if (type === "online") return ONLINE;
   if (type === "country") return "Вся Черногория";
   if (type === "coast") return "Всё побережье";
   return cities.join(", ");

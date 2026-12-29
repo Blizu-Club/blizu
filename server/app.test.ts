@@ -503,6 +503,58 @@ test("providers can publish and edit listings with a negotiable price", async ()
   }
 });
 
+test("free and exchange listings are published, edited and found by the filter", async () => {
+  const f = fixture();
+  try {
+    const provider = await login(f.app, "provider");
+    const guest = request(f.app);
+    const base = {
+      title: "Кроссовки, размер 42",
+      description: "Почти новые, носили один сезон. Заберите в центре.",
+      category: "goods",
+      city: "Бар",
+      unit: "товар",
+    };
+    const publish = async (fields: object) =>
+      (await provider.post("/api/listings").send({ ...base, ...fields }).expect(201)).body.id as string;
+    const free = await publish({ price: 0 });
+    const exchange = await publish({ price: null, exchange: true });
+    const negotiable = await publish({ price: null, negotiablePrice: true });
+    const paid = await publish({ price: 20 });
+    await provider.post("/api/listings").send({ ...base, price: -1 }).expect(400);
+    await provider.post("/api/listings")
+      .send({ ...base, price: null, exchange: true, negotiablePrice: true }).expect(400);
+
+    const own = [free, exchange, negotiable, paid];
+    const found = async (query: string) =>
+      ((await guest.get(`/api/listings?limit=100&${query}`).expect(200)).body.items as { id: string }[])
+        .map(({ id }) => id).filter((id) => own.includes(id));
+    assert.deepEqual(await found("free=1"), [free]);
+    assert.deepEqual(await found("exchange=1"), [exchange]);
+    assert.deepEqual((await found("free=1&exchange=1")).sort(), [free, exchange].sort());
+    // Обмен и договорная цена не попадают в диапазон цен и при сортировке идут после сумм.
+    assert.deepEqual((await found("maxPrice=50")).sort(), [free, paid].sort());
+    assert.deepEqual(await found("minPrice=1"), [paid]);
+    assert.deepEqual((await found("sort=price")).slice(0, 2), [free, paid]);
+    assert.deepEqual((await found("sort=price_desc")).slice(0, 2), [paid, free]);
+
+    const path = `/api/listings/${exchange}`;
+    assert.equal((await guest.get(path).expect(200)).body.item.exchange, true);
+    const { id: _id, imported: _imported, ...editor } = (await provider.get(`${path}/edit`).expect(200)).body;
+    assert.equal(editor.exchange, true);
+    assert.equal(editor.price, null);
+    await provider.patch(path).send({ ...editor, negotiablePrice: true }).expect(400);
+    await provider.patch(path).send({ ...editor, price: 0, exchange: false }).expect(200);
+    assert.deepEqual((await found("free=1")).sort(), [free, exchange].sort());
+    assert.deepEqual(await found("exchange=1"), []);
+
+    const saved = (await provider.get(`/api/listings/${free}/edit`).expect(200)).body;
+    assert.equal(saved.price, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("Ollama chat works for guests, answers greetings locally and streams model text", async () => {
   const disabled = fixture();
   try {
@@ -1069,6 +1121,144 @@ test("authors and operators can edit listings with photos, while other accounts 
   }
 });
 
+test("a deal offered from a listing becomes an order once the author confirms it", async () => {
+  const f = fixture();
+  try {
+    const buyer = await login(f.app, "customer");
+    const author = await login(f.app, "provider");
+    const outsider = await login(f.app, "arbiter");
+    const terms = { description: "Повесить три полки и карниз", price: 45.5, eta: "Завтра после 14:00" };
+    await request(f.app).post("/api/listings/l-repair/deals").send(terms).expect(401);
+    await author.post("/api/listings/l-repair/deals").send(terms).expect(400);
+    await buyer.post("/api/listings/l-repair/deals").send({ ...terms, price: -5 }).expect(400);
+    assert.equal((await buyer.get("/api/listings/l-repair/conversation")).body.id, null, "a refused offer leaves no chat");
+
+    const { id, conversationId } = (await buyer.post("/api/listings/l-repair/deals").send(terms).expect(201)).body;
+    await buyer.post("/api/listings/l-repair/deals").send(terms).expect(409);
+    const seenBy = async (who: typeof buyer) =>
+      (await who.get(`/api/conversations/${conversationId}`).expect(200)).body;
+    const offered = await seenBy(author);
+    assert.equal(offered.deals.length, 1);
+    assert.equal(offered.deals[0].status, "pending");
+    assert.equal(offered.deals[0].messageId, offered.messages[0].id);
+    assert.ok(
+      (await author.get("/api/notifications")).body.items.some((item: { text: string }) =>
+        item.text.startsWith("Вам предлагают сделку")),
+    );
+
+    await buyer.post(`/api/deals/${id}/accept`).send({}).expect(403);
+    await author.post(`/api/deals/${id}/withdraw`).send({}).expect(403);
+    await outsider.post(`/api/deals/${id}/decline`).send({}).expect(404);
+    const { orderId } = (await author.post(`/api/deals/${id}/accept`).send({}).expect(201)).body;
+    await author.post(`/api/deals/${id}/accept`).send({}).expect(409);
+    await author.post(`/api/deals/${id}/decline`).send({}).expect(409);
+    for (const who of [buyer, author]) {
+      const [deal] = (await seenBy(who)).deals;
+      assert.deepEqual([deal.status, deal.orderId], ["accepted", orderId]);
+      assert.ok((await who.get("/api/dashboard")).body.orders.some((order: { id: string }) => order.id === orderId));
+    }
+    const { order, events, messages } = (await buyer.get(`/api/orders/${orderId}`).expect(200)).body;
+    assert.deepEqual([order.price, order.status, order.kind, order.requestId], [45.5, "confirmed", "service", null]);
+    assert.match(events[0].note, /Завтра после 14:00.*Повесить три полки/);
+    assert.equal(messages.length, 1, "the order shows the same chat");
+    assert.ok(
+      (await buyer.get("/api/notifications")).body.items.some((item: { href: string }) => item.href === `/orders/${orderId}`),
+    );
+    assert.ok(
+      f.store.get("SELECT 1 FROM pm104_response_timers WHERE conversationId=? AND respondedAt IS NOT NULL", conversationId),
+      "the decision counts as the author's reply",
+    );
+    await buyer.patch(`/api/orders/${orderId}/status`).send({ status: "completed" }).expect(200);
+    await buyer.post(`/api/orders/${orderId}/review`).send({ rating: 5 }).expect(201);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a deal can be free of charge and the chat stops offering deals once the listing is gone", async () => {
+  const f = fixture();
+  try {
+    const buyer = await login(f.app, "customer");
+    const author = await login(f.app, "provider");
+    const terms = { description: "Заберу велосипед сегодня", price: 0, eta: "Сегодня вечером" };
+    await buyer.post("/api/listings/l-repair/deals").send({ ...terms, price: -1 }).expect(400);
+    const { id, conversationId } = (await buyer.post("/api/listings/l-repair/deals").send(terms).expect(201)).body;
+    const chat = async (who: typeof buyer) => (await who.get(`/api/conversations/${conversationId}`).expect(200)).body;
+    assert.match((await chat(author)).messages[0].text, /Без оплаты/);
+    assert.equal((await chat(buyer)).canOfferDeal, false, "one offer at a time");
+    const { orderId } = (await author.post(`/api/deals/${id}/accept`).send({}).expect(201)).body;
+    const { order, events } = (await buyer.get(`/api/orders/${orderId}`).expect(200)).body;
+    assert.equal(order.price, 0);
+    assert.match(events[0].note, /Без оплаты\.$/);
+
+    assert.equal((await chat(buyer)).canOfferDeal, true);
+    assert.equal((await chat(author)).canOfferDeal, false, "the author does not offer deals on their own listing");
+    f.store.run("INSERT INTO listing_response_suspensions VALUES ('l-repair','demo-provider','Проверка',?,3)", new Date().toISOString());
+    assert.equal((await chat(buyer)).canOfferDeal, false, "the listing left the catalogue");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("an older orders table is rebuilt for free deals and keeps its rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "blizu-orders-"));
+  const path = join(dir, "blizu.sqlite");
+  let store = new Store(path);
+  try {
+    store.db.exec(`
+      PRAGMA foreign_keys=OFF;
+      DROP TABLE orders;
+      CREATE TABLE orders (
+        id TEXT PRIMARY KEY, customerId TEXT NOT NULL REFERENCES users(id), providerId TEXT NOT NULL REFERENCES users(id),
+        requestId TEXT REFERENCES requests(id), title TEXT NOT NULL, kind TEXT NOT NULL, city TEXT NOT NULL,
+        price REAL NOT NULL CHECK(price>0), status TEXT NOT NULL DEFAULT 'confirmed', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL
+      );
+      INSERT INTO orders VALUES ('old','u1','u2',NULL,'Ремонт','service','Бар',45.5,'completed','2026-01-01','2026-01-02');
+      INSERT INTO events VALUES ('e1','old','completed','Готово','2026-01-02');
+    `);
+    const before = store.get("SELECT * FROM orders WHERE id='old'");
+    store.close();
+    store = new Store(path);
+    assert.deepEqual(store.get("SELECT * FROM orders WHERE id='old'"), before);
+    assert.equal(store.get<{ orderId: string }>("SELECT orderId FROM events WHERE id='e1'")?.orderId, "old");
+    const { sql } = store.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='orders'")!;
+    assert.match(sql, /CHECK\(price>=0\)/);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a declined or withdrawn deal makes no order and lets the buyer offer again", async () => {
+  const f = fixture();
+  try {
+    const buyer = await login(f.app, "customer");
+    const author = await login(f.app, "provider");
+    const orders = () => f.store.get<{ count: number }>("SELECT COUNT(*) count FROM orders")!.count;
+    const before = orders();
+    const offer = async () =>
+      (await buyer.post("/api/listings/l-repair/deals")
+        .send({ description: "Починить кран на кухне", price: 30, eta: "На этой неделе" }).expect(201)).body;
+    const first = await offer();
+    await author.post(`/api/deals/${first.id}/decline`).send({}).expect(200);
+    const second = await offer();
+    await buyer.post(`/api/deals/${second.id}/withdraw`).send({}).expect(200);
+    await author.post(`/api/deals/${second.id}/accept`).send({}).expect(409);
+    const third = await offer();
+    assert.equal(third.conversationId, first.conversationId, "one chat per listing");
+    f.store.run(
+      "INSERT INTO account_restrictions (userId,reason,operatorId,createdAt) VALUES ('demo-customer','Проверка','demo-operator',?)",
+      new Date().toISOString(),
+    );
+    await author.post(`/api/deals/${third.id}/accept`).send({}).expect(409);
+    const { deals } = (await author.get(`/api/conversations/${first.conversationId}`).expect(200)).body;
+    assert.deepEqual(deals.map((deal: { status: string }) => deal.status), ["declined", "withdrawn", "pending"]);
+    assert.equal(orders(), before);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("listing conversations notify the author and only participants can read or reply", async () => {
   const f = fixture();
   try {
@@ -1233,6 +1423,55 @@ test("listing details publish only contacts explicitly shared by the author", as
   }
 });
 
+test("courses are published in the education category and found by it and by word", async () => {
+  const f = fixture();
+  try {
+    const provider = await login(f.app, "provider");
+    const course = {
+      title: "Курсы английского для взрослых",
+      description: "Занятия в небольшой группе два раза в неделю, вечером.",
+      category: "education",
+      city: "Бар",
+    };
+    const { id } = (
+      await provider
+        .post("/api/listings")
+        .send({ ...course, price: 15, unit: "занятие", image: "education" })
+        .expect(201)
+    ).body;
+    const search = async (query: Record<string, string>) =>
+      (
+        await request(f.app).get("/api/listings").query(query).expect(200)
+      ).body.items.map((item: { id: string }) => item.id);
+    assert.deepEqual(await search({ category: "education" }), [id]);
+    assert.deepEqual(await search({ q: "английский" }), [id]);
+    assert.ok(!(await search({ category: "business" })).includes(id));
+
+    const customer = await login(f.app, "customer");
+    const wanted = (
+      await customer
+        .post("/api/requests")
+        .send({
+          ...course,
+          title: "Ищу репетитора английского",
+          budget: 100,
+          kind: "service",
+        })
+        .expect(201)
+    ).body.id;
+    const requests = await request(f.app)
+      .get("/api/requests")
+      .query({ category: "education" })
+      .expect(200);
+    assert.deepEqual(
+      requests.body.items.map((item: { id: string }) => item.id),
+      [wanted],
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("catalog search uses Russian case folding, combined filters and safe parameterized queries", async () => {
   const f = fixture();
   try {
@@ -1325,15 +1564,7 @@ test("request → private offer → atomic selection → order, contacts and ser
     await customer
       .patch(`/api/orders/${orderId}/status`)
       .send({ status: "in_progress" })
-      .expect(403);
-    await provider
-      .patch(`/api/orders/${orderId}/status`)
-      .send({ status: "in_progress" })
-      .expect(200);
-    await provider
-      .patch(`/api/orders/${orderId}/status`)
-      .send({ status: "completed" })
-      .expect(403);
+      .expect(409);
     await customer
       .post(`/api/orders/${orderId}/messages`)
       .send({ text: "Спасибо, буду ждать мастера к 12." })
@@ -1364,7 +1595,7 @@ test("request → private offer → atomic selection → order, contacts and ser
       "the original offer text must be retained in the same conversation",
     );
     await customer.post(`/api/orders/${orderId}/review`).send({ rating: 4, text: "До завершения сделки." }).expect(409);
-    await customer
+    await provider
       .patch(`/api/orders/${orderId}/status`)
       .send({ status: "completed" })
       .expect(200);
@@ -1374,7 +1605,7 @@ test("request → private offer → atomic selection → order, contacts and ser
     );
     assert.equal(
       (await customer.get(`/api/orders/${orderId}`)).body.events.length,
-      3,
+      2,
     );
     await customer.post(`/api/orders/${orderId}/review`).send({ rating: 4, text: "Работа выполнена хорошо." }).expect(201);
     await customer.post(`/api/orders/${orderId}/review`).send({ rating: 5, text: "Повторный отзыв." }).expect(409);
@@ -1579,6 +1810,40 @@ test("a delivery follows the whole route and only its customer confirms receipt"
   }
 });
 
+test("people not chosen learn about it once every performer is selected", async () => {
+  const f = fixture();
+  try {
+    const customer = await login(f.app, "customer"), provider = await login(f.app, "provider");
+    const id = (await customer.post("/api/requests").send({
+      title: "Покрасить забор", description: "Нужно покрасить забор, краска уже куплена.",
+      category: "repair", city: "Бар", budget: 100, kind: "service", requestedPerformers: 2,
+    }).expect(201)).body.id as string;
+    const waiting = (await provider.post(`/api/requests/${id}/offers`).send({
+      price: 50, message: "Готов покрасить в выходные.", eta: "В субботу",
+    }).expect(201)).body.id as string;
+    const waitingUser = f.store.get<{ providerId: string }>("SELECT providerId FROM offers WHERE id=?", waiting)!.providerId;
+    const chosen = f.store.all<{ id: string }>(
+      "SELECT id FROM users WHERE role IN ('customer','provider') AND id NOT LIKE 'source-%' AND id NOT IN (?,(SELECT customerId FROM requests WHERE id=?)) LIMIT 2", waitingUser, id);
+    assert.equal(chosen.length, 2);
+    for (const user of chosen)
+      f.store.run("INSERT INTO offers VALUES (?,?,?,?,?,?,?)", `offer-${user.id}`, id, user.id, 40, "Могу покрасить завтра.", "Завтра", new Date().toISOString());
+    const events: [string, string | undefined][] = [];
+    f.store.subscribeNotifications((userId, _text, _href, _id, eventType) => events.push([userId, eventType]));
+    const refused = () => f.store.all<{ userId: string; text: string; href: string }>(
+      "SELECT userId,text,href FROM notifications WHERE text LIKE '%выбрали другого исполнителя%'").map((item) => ({ ...item }));
+
+    await customer.post(`/api/offers/offer-${chosen[0].id}/accept`).send({}).expect(201);
+    assert.deepEqual(refused(), []);
+    await customer.post(`/api/offers/offer-${chosen[1].id}/accept`).send({}).expect(201);
+    assert.deepEqual(refused(), [{
+      userId: waitingUser, text: "По заявке «Покрасить забор» выбрали другого исполнителя.", href: `/requests/${id}`,
+    }]);
+    assert.deepEqual(events.filter(([, type]) => type === "executor_not_selected"), [[waitingUser, "executor_not_selected"]]);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("PM-96 keeps recruitment open until all requested performers are selected and supports early close", async () => {
   const f = fixture();
   try {
@@ -1615,6 +1880,64 @@ test("PM-96 keeps recruitment open until all requested performers are selected a
     await provider.post(`/api/requests/${early.body.id}/offers`).send({
       price: 40, message: "Могу выполнить эту работу в ближайшее время.", eta: "Завтра",
     }).expect(409);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("an author edits an open request and closes it, notifying only people still waiting", async () => {
+  const f = fixture();
+  try {
+    const customer = await login(f.app, "customer"), provider = await login(f.app, "provider");
+    const id = (await customer.post("/api/requests").send({
+      title: "Повесить две полки", description: "Нужно повесить две полки на бетонную стену.",
+      category: "repair", city: "Бар", budget: 50, kind: "service", requestedPerformers: 2,
+    }).expect(201)).body.id as string;
+    const edit = {
+      title: "Повесить три полки", description: "Нужно повесить три полки, дрель есть.",
+      budget: 70, serviceAreaType: "selected", serviceCities: ["Будва", "Котор"],
+    };
+    const patch = (agent: typeof customer, body: object) => agent.patch(`/api/requests/${id}`).send(body);
+    const listed = async (city: string) => (await request(f.app).get(`/api/requests?city=${encodeURIComponent(city)}`).expect(200))
+      .body.items.some((item: { id: string }) => item.id === id);
+
+    await patch(request.agent(f.app), edit).expect(401);
+    await patch(provider, edit).expect(403);
+    await patch(customer, { ...edit, title: "Нет" }).expect(400);
+    await patch(customer, { ...edit, budget: -1 }).expect(400);
+    await patch(customer, { ...edit, serviceCities: [] }).expect(400);
+    await patch(customer, { ...edit, status: "closed" }).expect(400);
+    assert.equal(await listed("Бар"), true);
+
+    await patch(customer, edit).expect(200);
+    const shown = (await provider.get(`/api/requests/${id}`).expect(200)).body.item;
+    assert.deepEqual(
+      [shown.title, shown.description, shown.budget, shown.city, [...shown.serviceCities].sort(), shown.requestedPerformers, shown.status],
+      [edit.title, edit.description, 70, "Будва", ["Будва", "Котор"], 2, "open"],
+    );
+    assert.equal(await listed("Бар"), false);
+    assert.equal(await listed("Котор"), true);
+
+    const offer = await provider.post(`/api/requests/${id}/offers`).send({
+      price: 60, message: "Готов повесить полки завтра.", eta: "Завтра",
+    }).expect(201);
+    await customer.post(`/api/offers/${offer.body.id}/accept`).send({}).expect(201);
+    f.store.run("INSERT INTO offers VALUES (?,?,?,?,?,?,?)", "pm90-waiting", id, "demo-elena", 65, "Тоже могу помочь.", "Завтра", new Date().toISOString());
+    const notices = (userId: string, start = "Автор закрыл заявку") => f.store.all<{ href: string }>(
+      "SELECT href FROM notifications WHERE userId=? AND text LIKE ?", userId, `${start}%`);
+    const chosen = (await provider.get("/api/auth/me").expect(200)).body.user.id;
+
+    await patch(customer, { ...edit, budget: 80 }).expect(200);
+    assert.equal(notices("demo-elena", "Автор изменил заявку").length, 1);
+    assert.equal(notices(chosen, "Автор изменил заявку").length, 0);
+
+    await provider.post(`/api/requests/${id}/close`).send({}).expect(403);
+    await customer.post(`/api/requests/${id}/close`).send({}).expect(200);
+    await customer.post(`/api/requests/${id}/close`).send({}).expect(409);
+    await patch(customer, edit).expect(409);
+    assert.deepEqual(notices("demo-elena").map((item) => item.href), [`/requests/${id}`]);
+    assert.deepEqual(notices(chosen), []);
+    assert.equal(await listed("Котор"), false);
   } finally {
     f.cleanup();
   }
@@ -1677,6 +2000,60 @@ test("cross-site writes are blocked and all API responses disable caching", asyn
   }
 });
 
+
+test("an online listing is found in any city and by its own filter", async () => {
+  const f = fixture();
+  try {
+    const provider = await login(f.app, "provider");
+    const base = {
+      title: "Уроки английского по видеосвязи",
+      description: "Занимаемся по видеосвязи в удобное время, первый урок бесплатный.",
+      category: "business",
+      price: 15,
+      unit: "занятие",
+    };
+    const { id } = (
+      await provider.post("/api/listings").send({
+        ...base, city: "Онлайн", serviceAreaType: "online", serviceCities: ["Онлайн"],
+      }).expect(201)
+    ).body;
+    const found = async (query: Record<string, string>) =>
+      (await request(f.app).get("/api/listings").query({ limit: "100", ...query }).expect(200))
+        .body.items.map((item: { id: string }) => item.id) as string[];
+    for (const cities of ["Бар", "Подгорица", "Бар,Будва", "Онлайн"])
+      assert.ok((await found({ cities })).includes(id), cities);
+    assert.ok((await found({ city: "Никшич" })).includes(id));
+    assert.deepEqual(await found({ cities: "Онлайн" }), [id]);
+    assert.deepEqual((await request(f.app).get(`/api/listings/${id}`).expect(200)).body.item.serviceCities, ["Онлайн"]);
+
+    const customer = await login(f.app, "customer");
+    const wanted = {
+      title: "Нужен учитель английского",
+      description: "Ищу учителя для подготовки к экзамену, два раза в неделю.",
+      category: "business", budget: 100, kind: "service",
+    };
+    await customer.post("/api/requests").send({ ...wanted, city: "Онлайн" }).expect(400);
+    const requestId = (
+      await customer.post("/api/requests").send({ ...wanted, city: "Цетине", serviceCities: ["Цетине"] }).expect(201)
+    ).body.id;
+    assert.ok(f.store.get(
+      "SELECT id FROM notifications WHERE userId='demo-provider' AND href=?",
+      `/requests/${requestId}`,
+    ));
+
+    const editor = (await provider.get(`/api/listings/${id}/edit`).expect(200)).body;
+    assert.equal(editor.serviceAreaType, "online");
+    const { id: _id, imported: _imported, ...fields } = editor;
+    await provider.patch(`/api/listings/${id}`).send({
+      ...fields, city: "Бар", serviceAreaType: "selected", serviceCities: ["Бар"], photos: [],
+    }).expect(200);
+    assert.ok((await found({ cities: "Бар" })).includes(id));
+    assert.ok(!(await found({ cities: "Подгорица" })).includes(id));
+    assert.deepEqual(await found({ cities: "Онлайн" }), []);
+  } finally {
+    f.cleanup();
+  }
+});
 
 test("service areas include listings and requests in every selected city", async () => {
   const f = fixture();

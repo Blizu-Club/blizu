@@ -19,6 +19,8 @@ const translated = `
 Зона обслуживания|Service area|Područje pružanja usluga
 Выбрать города|Choose cities|Izaberite gradove
 Всё побережье|The entire coast|Cijela obala
+Онлайн|Online|Online
+Услуга на расстоянии. Объявление найдут в любом городе.|A remote service. The listing appears in searches for any city.|Usluga na daljinu. Oglas se prikazuje u pretrazi za svaki grad.
 Услуга доступна по всей Черногории.|Service is available throughout Montenegro.|Usluga je dostupna širom Crne Gore.
 В зону автоматически включены города и населённые пункты побережья.|Coastal cities and towns are included automatically.|Primorski gradovi i naselja su automatski uključeni.
 Можно выбрать несколько городов.|You can select multiple cities.|Možete izabrati više gradova.
@@ -90,6 +92,23 @@ const translated = `
 Ваше сообщение|Your message|Vaša poruka
 Здравствуйте! Объявление ещё актуально?|Hello! Is this still available?|Zdravo! Da li je oglas još aktuelan?
 Отправить сообщение|Send message|Pošalji poruku
+Предложить сделку|Offer a deal|Predloži dogovor
+Что нужно|What you need|Šta vam treba
+Опишите задачу и что должно получиться|Describe the task and the result you expect|Opišite zadatak i očekivani rezultat
+Срок|When|Rok
+Цена|Price|Cijena
+0, если без оплаты|0 if no payment|0 ako je bez plaćanja
+Без оплаты|No payment|Bez plaćanja
+Отправить автору|Send to the author|Pošalji autoru
+Предложение сделки|Deal offer|Prijedlog dogovora
+Ждёт ответа автора|Waiting for the author to reply|Čeka se odgovor autora
+Автор подтвердил|The author confirmed|Autor je potvrdio
+Автор отказался|The author declined|Autor je odbio
+Предложение отозвано|The offer was withdrawn|Prijedlog je povučen
+Подтвердить сделку|Confirm the deal|Potvrdi dogovor
+Отказаться|Decline|Odbij
+Отозвать предложение|Withdraw the offer|Povuci prijedlog
+Открыть сделку|Open the deal|Otvori dogovor
 Все категории|All categories|Sve kategorije
 Дом и ремонт|Home and repairs|Dom i popravke
 Домашняя еда|Homemade food|Domaća hrana
@@ -151,7 +170,10 @@ const translated = `
 Все заявки|All requests|Svi zahtjevi
 Открыта|Open|Otvoren
 По договорённости|Negotiable|Po dogovoru
-Договорная цена|Negotiable price|Cijena po dogovoru
+Бесплатно|Free|Besplatno
+Обмен|Exchange|Razmjena
+Цена или условия|Price or terms|Cijena ili uslovi
+Указать цену|Set a price|Navedi cijenu
 отклик|reply|ponuda
 отклика|replies|ponude
 откликов|replies|ponuda
@@ -250,6 +272,14 @@ const translated = `
 Исполнитель выбран. Условия сохранены в заказе.|Provider selected. The terms are saved in your order.|Izvršilac je izabran. Uslovi su sačuvani u narudžbi.
 Ищет исполнителя|Looking for a provider|Traži izvršioca
 Заявка закрыта|Request closed|Zahtjev je zatvoren
+Изменить заявку|Edit request|Izmijeni zahtjev
+Закрыть заявку|Close request|Zatvori zahtjev
+Закрыть заявку?|Close this request?|Zatvoriti zahtjev?
+Заявка обновлена|Request updated|Zahtjev je ažuriran
+Заявка закрыта.|The request is closed.|Zahtjev je zatvoren.
+Она пропадёт из открытых, и откликнуться на неё будет нельзя. Те, кто уже откликнулся, получат уведомление. Открыть заявку снова не получится.|It will leave the open requests and nobody will be able to reply. People who have already replied will be notified. You won't be able to reopen it.|Nestaće iz otvorenih zahtjeva i niko više neće moći da se javi. Oni koji su se već javili dobiće obavještenje. Zahtjev nećete moći ponovo da otvorite.
+Заявка уже закрыта.|This request is already closed.|Zahtjev je već zatvoren.
+Выберите хотя бы один город.|Choose at least one town.|Izaberite bar jedan grad.
 О задаче|About the task|O zadatku
 Отправление:|Ships from:|Polazište:
 Посмотреть товар|View product|Pogledaj proizvod
@@ -273,6 +303,7 @@ const translated = `
 Отправить отклик|Send a reply|Pošalji ponudu
 Сравните предложения и выберите подходящее.|Compare replies and choose the best fit.|Uporedite ponude i izaberite odgovarajuću.
 Ваш отклик отправлен. Ждём решения заказчика.|Your reply was sent. The customer will review it.|Vaša ponuda je poslata. Naručilac će je pregledati.
+Набор исполнителей закрыт.|This request is no longer taking providers.|Izbor izvršilaca je završen.
 По заявке уже выбран исполнитель.|A provider has already been selected.|Izvršilac je već izabran.
 Откликаться могут аккаунты исполнителей.|Marketplace members can send replies.|Članovi platforme mogu slati ponude.
 Из Telegram|From Telegram|Sa Telegrama
