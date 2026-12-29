@@ -68,12 +68,14 @@ import { useMarket } from "./market-state";
 import { OrderProgress } from "./components/OrderProgress";
 import { BrandIllustration } from "./components/BrandIllustration";
 import { getOrderAction } from "./order-state";
+import { RequestAuthorActions } from "./components/RequestAuthorActions";
 import { ReportButton, type ReportTarget } from "./components/ReportButton";
 import { ListingGallery } from "./components/ListingGallery";
 import { ListingEditor } from "./components/ListingEditor";
 import { ListingConversationForm } from "./components/ListingConversationForm";
+import { ListingDealForm } from "./components/ListingDealForm";
 import { useListingConversation } from "./listing-conversation";
-import { listingAuthor, listingCity } from "./listing-format";
+import { listingAuthor, listingCity, listingPriceLabel } from "./listing-format";
 import { useListingFavorite } from "./listing-favorite";
 import { categoryName, cityName, serviceAreaName } from "./market-copy";
 
@@ -379,10 +381,6 @@ export function RequestPage({ requireLogin }: { requireLogin: () => void }) {
       toast(tr("Исполнитель выбран. Условия сохранены в заказе."));
     },
   });
-  const closeRecruitment = useMutation({
-    mutationFn: () => api(`/requests/${id}/close`, { method: "POST", body: json({}) }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["request", id] }); toast(tr("Набор исполнителей закрыт.")); },
-  });
   if (isPending)
     return (
       <div className="page-shell">
@@ -417,11 +415,11 @@ export function RequestPage({ requireLogin }: { requireLogin: () => void }) {
           </span>
           <h1 className="detail-title">{item.title}</h1>
           <p className="muted small">{tr("Выбрано исполнителей")}: {item.selectedPerformers ?? 0} / {item.requestedPerformers ?? 1}</p>
-          {owner && item.status === "open" && <button className="button secondary" disabled={closeRecruitment.isPending} onClick={() => closeRecruitment.mutate()}>{tr("Закрыть набор досрочно")}</button>}
+          {owner && item.status === "open" && <RequestAuthorActions item={item} />}
           <div className="detail-meta">
             <span>
               <MapPin size={15} />
-              {cityName(item.city, language)}
+              {serviceAreaName(item.serviceCities, item.city, language)}
             </span>
             <span>
               <Clock3 size={15} />
@@ -581,7 +579,7 @@ export function RequestPage({ requireLogin }: { requireLogin: () => void }) {
                 <p>
                   {owner
                     ? tr("Сравните предложения и выберите подходящее.")
-                    : already
+                    : already && item.status === "open"
                       ? tr("Ваш отклик отправлен. Ждём решения заказчика.")
                       : isMarketplaceUser(user.role)
                         ? tr("Набор исполнителей закрыт.")
@@ -649,6 +647,7 @@ function ListingDetail({
   const [params, setParams] = useSearchParams();
   const [shareUrl, setShareUrl] = useState("");
   const [messageOpen, setMessageOpen] = useState(false);
+  const [dealOpen, setDealOpen] = useState(false);
   const conversationId = useListingConversation(
     listing.id,
     user?.id !== listing.providerId,
@@ -673,7 +672,8 @@ function ListingDetail({
   const author = listingAuthor(listing);
   const category = categoryName(listing.category, language);
   const contact = listing.publicContact;
-  const price = listing.negotiablePrice ? tr("По договорённости") : source ? tr(source.priceLabel) : euro(listing.price);
+  const priceLabel = listingPriceLabel(listing);
+  const price = priceLabel ? tr(priceLabel) : source ? tr(source.priceLabel) : euro(listing.price);
   const tags = listing.tags.filter((tag) => !source || tag !== "Из Telegram");
   const visible = !listing.hidden && !listing.ownerBlocked;
   const owner = user?.id === listing.providerId;
@@ -693,11 +693,11 @@ function ListingDetail({
     disabled: favorite.busy,
     onClick: favorite.toggle,
   };
-  const priceClass = `listing-detail-price${(listing.negotiablePrice || source && !source.priceKnown) ? " is-text" : ""}`;
+  const priceClass = `listing-detail-price${(priceLabel || source && !source.priceKnown) ? " is-text" : ""}`;
   const priceContent = (
     <>
       {price}
-      {!source && !listing.negotiablePrice && <small> / {tr(listing.unit)}</small>}
+      {!source && !priceLabel && <small> / {tr(listing.unit)}</small>}
     </>
   );
   async function shareListing() {
@@ -837,7 +837,7 @@ function ListingDetail({
           aria-label={tr("Цена и связь с автором")}
         >
           <p className="listing-detail-price-label">
-            {source ? tr("Условия автора") : tr("Стоимость от")}
+            {source || priceLabel ? tr("Условия автора") : tr("Стоимость от")}
           </p>
           <p className={priceClass}>{priceContent}</p>
           <div className="listing-detail-actions">
@@ -898,6 +898,15 @@ function ListingDetail({
                   </a>
                 )}
               </div>
+            )}
+            {visible && !owner && !source && (!user || isMarketplaceUser(user.role)) && (
+              <button
+                type="button"
+                className="button secondary full"
+                onClick={() => authorize(() => setDealOpen(true))}
+              >
+                <Handshake size={17} aria-hidden="true" /> {tr("Предложить сделку")}
+              </button>
             )}
             {visible && (
               <button
@@ -1036,6 +1045,12 @@ function ListingDetail({
         <ListingConversationForm
           listing={listing}
           onClose={() => setMessageOpen(false)}
+        />
+      )}
+      {dealOpen && (
+        <ListingDealForm
+          listing={{ id: listing.id, title: listing.title, price: listing.negotiablePrice ? undefined : listing.price }}
+          onClose={() => setDealOpen(false)}
         />
       )}
       {shareUrl && (
@@ -1368,11 +1383,13 @@ export function OrderPage({ requireLogin }: { requireLogin: () => void }) {
             <span className="section-kicker">
               {tr("СОГЛАСОВАННАЯ СТОИМОСТЬ")}
             </span>
-            <div className="big-price">{euro(order.price)}</div>
-            <div className="payment-note">
-              <Handshake size={18} />
-              <span>{tr("Наличными при личной встрече")}</span>
-            </div>
+            <div className="big-price">{order.price ? euro(order.price) : tr("Без оплаты")}</div>
+            {order.price > 0 && (
+              <div className="payment-note">
+                <Handshake size={18} />
+                <span>{tr("Наличными при личной встрече")}</span>
+              </div>
+            )}
             <div className="price-divider" />
             <h3>{tr("Ваши контакты")}</h3>
             <div className="contact-block">

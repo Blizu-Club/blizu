@@ -303,6 +303,42 @@
 .conversation-messages p {
   margin: 3px 0 0;
 }
+.deal-card {
+  display: grid;
+  gap: 10px;
+  margin-top: 6px;
+}
+.deal-card dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 0;
+}
+.deal-card dl > div {
+  min-width: 0;
+}
+.deal-card dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.deal-card dd {
+  margin: 0;
+  font-weight: 600;
+}
+.deal-card .deal-card-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.deal-card .deal-card-status.is-accepted {
+  color: var(--accent);
+  font-weight: 600;
+}
+.deal-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .publication-modal {
   width: min(660px, calc(100vw - 24px));
   max-width: none;
@@ -455,6 +491,9 @@
   }
   .listing-editor-submit .primary {
     flex: 1;
+  }
+  .request-author-actions > .button {
+    flex: 1 1 auto;
   }
   .workspace-listings .listing-card:has(.listing-card-edit) .listing-card-actions {
     position: static;
@@ -1128,4 +1167,25 @@
     overflow-wrap: normal;
     scroll-snap-align: start;
   }
+}
+.detail-title {
+  overflow-wrap: anywhere;
+}
+.request-author-actions {
+  display: flex;
+  margin: 12px 0 18px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+
+/* Keep the chat actions comfortably separated on desktop and mobile. */
+.conversation-thread > form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.conversation-thread > form > .button.primary {
+  margin-top: 4px;
 }

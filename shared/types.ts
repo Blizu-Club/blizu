@@ -57,6 +57,13 @@ export const CATEGORIES = [
     icon: "briefcase",
   },
   {
+    id: "education",
+    name: "Обучение и курсы",
+    en: "Learning & courses",
+    sr: "Obrazovanje i kursevi",
+    icon: "graduation",
+  },
+  {
     id: "goods",
     name: "Товары и магазины",
     en: "Goods & shops",
@@ -101,9 +108,10 @@ export type Listing = {
   category: string;
   city: string;
   serviceCities?: string[];
-  serviceAreaType?: "selected" | "coast" | "country";
+  serviceAreaType?: "selected" | "coast" | "country" | "online";
   price: number;
   negotiablePrice: boolean;
+  exchange: boolean;
   unit: string;
   image: string;
   tags: string[];
@@ -115,6 +123,7 @@ export type Listing = {
   reviewCount: number;
   createdAt: string;
   hidden?: boolean;
+  responseSuspended?: boolean;
   moderationReason?: string;
   ownerBlocked?: boolean;
   photos?: string[];
@@ -254,6 +263,20 @@ export type ListingMessage = {
   text: string;
   createdAt: string;
   attachmentUrl?: string | null;
+};
+/** Предложение сделки по объявлению. В чате стоит на месте сообщения messageId. */
+export type ListingDeal = {
+  id: string;
+  listingId: string;
+  conversationId: string;
+  messageId: string;
+  customerId: string;
+  providerId: string;
+  description: string;
+  price: number;
+  eta: string;
+  status: "pending" | "accepted" | "declined" | "withdrawn";
+  orderId: string | null;
 };
 export type OrderDetail = {
   order: Order;
