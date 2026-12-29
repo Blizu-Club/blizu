@@ -208,8 +208,8 @@ test("the consent modal displays the complete charter and requires explicit acce
   assert.equal((await agent.get("/api/auth/me").expect(200)).body.user.charterAccepted, true);
 });
 
-async function cards() {
-  await waitFor(() => assert.equal(screen.getAllByRole("article").length, 12));
+async function cards(count = 12) {
+  await waitFor(() => assert.equal(screen.getAllByRole("article").length, count));
   return screen.getAllByRole("article");
 }
 function header() {
@@ -844,6 +844,32 @@ test("search history and real price validation help refine or recover a search",
   );
 });
 
+test("a listing keeps the service area picked by button and is published online", async () => {
+  await agent.post("/api/auth/demo").send({ role: "provider" }).expect(200);
+  mount("/");
+  fireEvent.click(await screen.findByRole("button", { name: "Добавить объявление" }));
+  const form = within(await screen.findByRole("dialog"));
+  fireEvent.change(form.getByLabelText("Название предложения"), {
+    target: { value: "Уроки сербского по видеосвязи" },
+  });
+  fireEvent.change(form.getByLabelText("Расскажите о своём предложении"), {
+    target: { value: "Занимаемся по видеосвязи в удобное время, материалы дам." },
+  });
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.click(form.getByRole("button", { name: "Онлайн" }));
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.change(form.getByLabelText("Стоимость от, €"), { target: { value: "15" } });
+  fireEvent.click(form.getByRole("button", { name: "Опубликовать предложение" }));
+  await screen.findByRole("heading", { name: "Уроки сербского по видеосвязи", level: 1 });
+  assert.equal(
+    fixture.store.get<{ city: string }>(
+      "SELECT city FROM listings WHERE title=?",
+      "Уроки сербского по видеосвязи",
+    )?.city,
+    "Онлайн",
+  );
+});
+
 test("mobile filters apply category and sort together and keep the selected city", async () => {
   mount("/?city=Бар");
   const categories = within(
@@ -1181,7 +1207,7 @@ test("orders restore filters from a link, search real orders, sort prices and re
   );
   assert.ok(screen.getByRole("heading", { name: "Уборка квартиры" }));
   assert.ok(
-    screen.getByRole("img", { name: "Услуга: Завершён. Этап 3 из 3." }),
+    screen.getByRole("img", { name: "Услуга: Завершён. Этап 2 из 2." }),
   );
 });
 
@@ -1243,6 +1269,33 @@ test("workspace next steps come from real offers and a delivery awaiting the cus
   assert.ok(
     await screen.findByRole("button", { name: "Подтвердить получение" }),
   );
+});
+
+test("an author edits a request and closes it after confirming", async () => {
+  await agent.post("/api/auth/demo").send({ role: "customer" }).expect(200);
+  const { id } = (await agent.post("/api/requests").send({
+    title: "Собрать шкаф", description: "Нужно собрать шкаф, инструкция есть.",
+    category: "repair", city: "Бар", budget: 40, kind: "service",
+  }).expect(201)).body;
+  mount(`/requests/${id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить заявку" }));
+  const form = within(screen.getByRole("dialog", { name: "Изменить заявку" }));
+  fireEvent.change(form.getByLabelText(/^Бюджет, €/), { target: { value: "90" } });
+  fireEvent.click(form.getByRole("button", { name: "Сохранить изменения" }));
+  await waitFor(() => {
+    if (screen.queryByRole("dialog")) throw new Error("Dialog is still open");
+  });
+  const saved = (await agent.get(`/api/requests/${id}`).expect(200)).body.item;
+  assert.deepEqual([saved.budget, saved.title, saved.serviceCities], [90, "Собрать шкаф", ["Бар"]]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть заявку" }));
+  const confirm = () => within(screen.getByRole("dialog", { name: "Закрыть заявку?" }));
+  fireEvent.click(confirm().getByRole("button", { name: "Отмена" }));
+  assert.equal((await agent.get(`/api/requests/${id}`).expect(200)).body.item.status, "open");
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть заявку" }));
+  fireEvent.click(confirm().getByRole("button", { name: "Закрыть заявку" }));
+  await screen.findByText("Заявка закрыта");
+  assert.ok(!screen.queryByRole("button", { name: "Изменить заявку" }));
 });
 
 test("delivery answers expose their expanded state and closing a save notification keeps the favorite", async () => {
@@ -1307,6 +1360,33 @@ test("an arbiter can open the listings tab and publish from the header", async (
   assert.ok(listings.some((item: { title: string }) => item.title === title));
 });
 
+test("a listing can be offered for exchange and found with the filter", async () => {
+  await agent.post("/api/auth/demo").send({ role: "arbiter" }).expect(200);
+  mount("/dashboard?tab=listings");
+  await screen.findByRole("region", { name: "Мои объявления" });
+  fireEvent.click(header().getByRole("button", { name: "Добавить объявление" }));
+  const form = within(screen.getByRole("dialog", { name: "Ваше предложение" }));
+  const title = "Велосипед в обмен на самокат";
+  fireEvent.change(form.getByLabelText("Название предложения"), { target: { value: title } });
+  fireEvent.change(form.getByLabelText("Расскажите о своём предложении"), {
+    target: { value: "Меняю исправный велосипед на взрослый самокат." },
+  });
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.click(form.getByRole("radio", { name: "Обмен" }));
+  assert.equal(form.queryByLabelText("Стоимость от, €"), null);
+  fireEvent.click(form.getByRole("button", { name: "Опубликовать предложение" }));
+  await screen.findByRole("heading", { level: 1, name: title });
+  assert.ok(screen.getAllByText("Обмен").length);
+
+  cleanup();
+  mount("/?exchange=1");
+  const items = await cards(1);
+  assert.deepEqual(items.map((item) => within(item).getByRole("heading").textContent), [title]);
+  assert.ok(within(items[0]).getByText("Обмен"));
+  assert.equal(within(items[0]).queryByText(/€/), null);
+});
+
 test("a registered author can edit a listing from its primary action", async () => {
   const registration = await agent.post("/api/auth/register").send({
     name: "Владелец объявления",
@@ -1364,6 +1444,31 @@ test("a listing opens the chat already started with its author instead of a new 
   fireEvent.click(open);
   await screen.findByText("Здравствуйте! Ещё актуально?");
   assert.equal(screen.queryByRole("dialog"), null);
+});
+
+test("a buyer offers a deal from a listing and the author confirms it in the chat", async () => {
+  await agent.post("/api/auth/demo").send({ role: "customer" }).expect(200);
+  const buyerPage = mount("/listings/l-repair");
+  await screen.findByRole("button", { name: "Меню аккаунта" });
+  fireEvent.click(await screen.findByRole("button", { name: "Предложить сделку" }));
+  const form = within(await screen.findByRole("dialog"));
+  fireEvent.change(form.getByLabelText("Что нужно"), { target: { value: "Повесить три полки в спальне" } });
+  fireEvent.change(form.getByLabelText("Ваша цена, €"), { target: { value: "40" } });
+  fireEvent.change(form.getByLabelText("Срок"), { target: { value: "В субботу утром" } });
+  fireEvent.click(form.getByRole("button", { name: "Отправить автору" }));
+  await screen.findByText("Ждёт ответа автора");
+  await screen.findByRole("button", { name: "Отозвать предложение" });
+  assert.equal(screen.queryByRole("button", { name: "Подтвердить сделку" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Предложить сделку" }), null);
+  buyerPage.unmount();
+  client.clear();
+
+  await agent.post("/api/auth/demo").send({ role: "provider" }).expect(200);
+  const { conversationId } = fixture.store.get<{ conversationId: string }>("SELECT conversationId FROM listing_deals")!;
+  mount(`/dashboard/messages/${conversationId}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить сделку" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Открыть сделку" }));
+  await screen.findByRole("button", { name: /Отметить выполнение/ });
 });
 
 test("personal workspace links to the order list and shows listings", async () => {

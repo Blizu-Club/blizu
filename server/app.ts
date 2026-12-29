@@ -48,7 +48,9 @@ import { attachListingSources } from "./listing-sources.js";
 import { createListingEditor, isListingImageFile } from "./listing-editor.js";
 import { maxListingPhotoBytes, maxListingPhotos } from "../shared/listing-edit.js";
 import { createListingPreviews } from "./listing-previews.js";
+import { registerListingDealRoutes } from "./listing-deals.js";
 import { registerConversationRoutes } from "./listing-conversations.js";
+import { closeRequest, requestUpdate, updateRequest } from "./request-author.js";
 import { linkEarlierTelegramUsers, linkTelegramChatOnLogin, registerTelegramBridge, logRecipient, sendTelegramConversationMessage } from "./telegram-bridge.js";
 import {
   createTelegramLoginUrl,
@@ -59,7 +61,7 @@ import {
 import { safeTextEqual, verifyGoogleIdToken, verifyTelegramLoginData, type TelegramIdentity } from "./social-auth.js";
 import { registerClientErrors, registerRequestLog } from "./request-log.js";
 import { registerAssistant, type AssistantConfig } from "./assistant.js";
-import { expandServiceArea } from "../shared/service-area.js";
+import { ONLINE, expandServiceArea } from "../shared/service-area.js";
 import { markConversationActive } from "./conversation-presence.js";
 import { registerMessengerInterestRoutes } from "./messenger-interest.js";
 import { registerListingDescriptionRoute } from "./perplexity-listing.js";
@@ -67,7 +69,7 @@ import { charterDocument, CURRENT_CHARTER_VERSION } from "../shared/charter.js";
 
 const scryptAsync = promisify(scrypt);
 const userSelect = "id,name,email,city,role,contact,rating,verified";
-const listingsSelect = `SELECT l.*,u.name providerName,u.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) providerReviewCount,u.verified providerVerified,CASE WHEN EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id) THEN (SELECT json_group_array(city) FROM listing_service_cities sc WHERE sc.listingId=l.id) ELSE json_array(l.city) END serviceCities FROM listings l JOIN users u ON u.id=l.providerId`;
+const listingsSelect = `SELECT l.*,u.name providerName,u.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) providerReviewCount,u.verified providerVerified,EXISTS(SELECT 1 FROM listing_response_suspensions rs WHERE rs.listingId=l.id AND rs.providerId=l.providerId) responseSuspended,CASE WHEN EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id) THEN (SELECT json_group_array(city) FROM listing_service_cities sc WHERE sc.listingId=l.id) ELSE json_array(l.city) END serviceCities FROM listings l JOIN users u ON u.id=l.providerId`;
 const requestsSelect = `SELECT r.*,u.name customerName,(SELECT COUNT(*) FROM offers o WHERE o.requestId=r.id) offerCount,(SELECT COUNT(*) FROM orders d WHERE d.requestId=r.id) selectedPerformers,CASE WHEN EXISTS(SELECT 1 FROM request_service_cities sc WHERE sc.requestId=r.id) THEN (SELECT json_group_array(city) FROM request_service_cities sc WHERE sc.requestId=r.id) ELSE json_array(r.city) END serviceCities FROM requests r JOIN users u ON u.id=r.customerId`;
 const offersSelect = `SELECT o.*,u.name providerName,u.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) providerReviewCount FROM offers o JOIN users u ON u.id=o.providerId`;
 const ordersSelect = `SELECT o.*,c.name customerName,p.name providerName,c.contact customerContact,p.contact providerContact,c.rating customerRating,p.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=c.id) customerReviewCount,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=p.id) providerReviewCount FROM orders o JOIN users c ON c.id=o.customerId JOIN users p ON p.id=o.providerId`;
@@ -77,23 +79,33 @@ const category = z.enum(
 );
 const city = z.enum(CITIES);
 const serviceAreaType = z.enum(["selected", "coast", "country"]).default("selected");
-const serviceCities = z.preprocess((value) => {
+const listingCity = z.enum([...CITIES, ONLINE]);
+const jsonList = (value: unknown) => {
   if (typeof value === "string") { try { return JSON.parse(value); } catch { return []; } }
   return value;
-}, z.array(city).max(CITIES.length).default([]));
+};
+const serviceCities = z.preprocess(jsonList, z.array(city).max(CITIES.length).default([]));
+const listingServiceCities = z.preprocess(jsonList, z.array(listingCity).max(CITIES.length).default([]));
 const cityList = z
   .string()
   .max(240)
   .transform((value) => [...new Set(value.split(",").filter(Boolean))])
   .pipe(
     z
-      .array(city)
+      .array(listingCity)
       .max(CITIES.length)
       .refine((items) => !items.includes("Вся Черногория")),
   )
   .optional();
 const text = (min = 1, max = 3000) => z.string().trim().min(min).max(max);
 const money = z.number().finite().positive().max(1000000);
+// Цена 0 означает «Бесплатно».
+const listingPrice = z.number().finite().min(0).max(1000000);
+const singlePriceType = (value: { negotiablePrice: boolean; exchange: boolean }) =>
+  !(value.negotiablePrice && value.exchange);
+const singlePriceTypeError = { message: "Выберите что-то одно: договорную цену или обмен." };
+// Объявления, у которых есть точная цена, в том числе 0.
+const exactPrice = `l.negotiablePrice=0 AND l.exchange=0 AND NOT EXISTS (SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0)`;
 const telegramUsername = z
   .string()
   .trim()
@@ -122,9 +134,9 @@ const listingFields = z.object({
   title: text(5, 120),
   description: text(20, 5000),
   category,
-  city,
-  serviceAreaType,
-  serviceCities,
+  city: listingCity,
+  serviceAreaType: z.enum(["selected", "coast", "country", "online"]).default("selected"),
+  serviceCities: listingServiceCities,
   unit: text(1, 40),
   telegram: telegramUsername.default(""),
   viber: viberNumber.default(""),
@@ -132,14 +144,15 @@ const listingFields = z.object({
 const listingUpdate = listingFields.extend({
   title: text(1, 120),
   description: text(1, 5000),
-  price: z.number().min(0).max(1000000).nullable(),
+  price: listingPrice.nullable(),
   negotiablePrice: z.boolean().default(false),
+  exchange: z.boolean().default(false),
   revision: z.number().int().nonnegative(),
   photos: z.array(z.union([
     z.strictObject({ keep: z.string().min(1).max(300) }),
     z.strictObject({ upload: z.number().int().nonnegative() }),
   ])).max(maxListingPhotos),
-}).strict();
+}).strict().refine(singlePriceType, singlePriceTypeError);
 const accountProfile = z.strictObject({
   name: text(2, 80),
   city,
@@ -395,6 +408,40 @@ export function createApp(options: AppOptions = {}) {
       charterAccepted: hasAcceptedCharter(userId),
     };
   }
+  function startAppealSession(res: Response, userId: string) {
+    const restriction = store.get<{ reason: string }>(
+      "SELECT reason FROM account_restrictions WHERE userId=?",
+      userId,
+    );
+    if (!restriction) throw new HttpError(409, "Для этого аккаунта апелляция не требуется.");
+    const token = randomBytes(32).toString("hex");
+    store.run("DELETE FROM sessions WHERE expiresAt<?", now());
+    store.run(
+      "INSERT INTO sessions VALUES (?,?,?)",
+      digest(token),
+      userId,
+      new Date(Date.now() + 15 * 60_000).toISOString(),
+    );
+    res.cookie("blizu_session", token, {
+      httpOnly: true,
+      secure: production,
+      sameSite: "lax",
+      maxAge: 15 * 60_000,
+      path: "/",
+    });
+    return restriction.reason;
+  }
+  function getAppealSessionUser(req: AuthRequest) {
+    const token = req.cookies.blizu_session;
+    if (typeof token !== "string") return null;
+    return store.get<User>(
+      `SELECT u.* FROM sessions s
+       JOIN users u ON u.id=s.userId
+       WHERE s.token=? AND s.expiresAt>?`,
+      digest(token),
+      now(),
+    );
+  }
   function accessibleOrder(id: string, user: User): Order {
     const order = store.get<Order>(`${ordersSelect} WHERE o.id=?`, id);
     if (!order) throw new HttpError(404, "Заказ не найден.");
@@ -572,7 +619,9 @@ export function createApp(options: AppOptions = {}) {
       await addTelegramToAccount(pending.userId, identity);
       return res.redirect(appOrigin + "/dashboard/profile?auth=linked");
     }
-    await signInWithTelegram(res, identity);
+    const result = await signInWithTelegram(res, identity);
+    if ("blocked" in result && result.blocked)
+      return res.redirect(appOrigin + "/?auth_error=account_blocked");
     res.redirect(appOrigin);
   });
   // Adds Telegram as one more way to sign in to an existing account.
@@ -607,7 +656,16 @@ export function createApp(options: AppOptions = {}) {
     );
     if (linked) {
       void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
-      return startSession(res, linked.userId);
+      const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
+      if (restriction) {
+        const reason = startAppealSession(res, linked.userId);
+        const appeal = store.get<{ status: string; resolution: string; updatedAt: string }>(
+          "SELECT status,resolution,updatedAt FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' ORDER BY createdAt DESC LIMIT 1",
+          linked.userId, linked.userId,
+        );
+        return { blocked: true, reason, appeal };
+      }
+      return { user: startSession(res, linked.userId) };
     }
     const email = "telegram-" + identity.id + "@telegram.blizu.invalid";
     const existingEmail = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", email);
@@ -636,7 +694,7 @@ export function createApp(options: AppOptions = {}) {
       );
     });
     void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
-    return startSession(res, id);
+    return { user: startSession(res, id) };
   }
   const telegramLoginToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
   const telegramLoginExpired = "Ссылка для входа устарела или уже использована. Начните вход заново.";
@@ -662,8 +720,8 @@ export function createApp(options: AppOptions = {}) {
       await addTelegramToAccount(confirmed.linkUserId, confirmed.identity);
       return res.json({ user: req.user });
     }
-    const user = await signInWithTelegram(res, confirmed.identity);
-    res.json({ user });
+    const result = await signInWithTelegram(res, confirmed.identity);
+    res.json(result);
   });
   function googleAuthorizeUrl(state: string, nonce: string, verifier: string) {
     const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -780,6 +838,11 @@ export function createApp(options: AppOptions = {}) {
       return res.redirect(appOrigin + "/dashboard/profile?auth=linked");
     }
     if (linked) {
+      const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
+      if (restriction) {
+        startAppealSession(res, linked.userId);
+        return res.redirect(appOrigin + "/?auth_error=account_blocked");
+      }
       startSession(res, linked.userId);
       return res.redirect(appOrigin);
     }
@@ -1026,6 +1089,15 @@ export function createApp(options: AppOptions = {}) {
       }
     });
     if (!user) throw new HttpError(500, "Не удалось создать аккаунт.");
+    const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", user.id);
+    if (restriction) {
+      const reason = startAppealSession(res, user.id);
+      const appeal = store.get<{ status: string; resolution: string; updatedAt: string }>(
+        "SELECT status,resolution,updatedAt FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' ORDER BY createdAt DESC LIMIT 1",
+        user.id, user.id,
+      );
+      return res.json({ blocked: true, reason, appeal });
+    }
     res.json({ user: startSession(res, user.id) });
   });
   app.post("/api/profile/password", authLimiter, requireUser, async (req: AuthRequest, res) => {
@@ -1035,65 +1107,50 @@ export function createApp(options: AppOptions = {}) {
     res.json({ ok: true });
   });
   app.post("/api/auth/appeals/status", authLimiter, async (req, res) => {
-    const input = z.object({
-      email: z.email().max(254).transform((value) => value.toLowerCase()),
-      password: z.string().min(1).max(128),
-    }).strict().parse(req.body);
-    const user = store.get<User & { password: string }>(
-      "SELECT * FROM users WHERE email=?",
-      input.email,
-    );
-    const valid = await passwordMatches(
-      input.password,
-      user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`,
-    );
-    if (!user || !valid)
-      throw new HttpError(401, "Неверный email или пароль.");
-    const restriction = store.get<{ reason: string }>(
-      "SELECT reason FROM account_restrictions WHERE userId=?",
-      user.id,
-    );
+    let userId = getAppealSessionUser(req)?.id;
+    if (!userId) {
+      const input = z.object({
+        email: z.email().max(254).transform((value) => value.toLowerCase()),
+        password: z.string().min(1).max(128),
+      }).strict().parse(req.body);
+      const user = store.get<User & { password: string }>("SELECT * FROM users WHERE email=?", input.email);
+      const valid = await passwordMatches(input.password, user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`);
+      if (!user || !valid) throw new HttpError(401, "Неверный email или пароль.");
+      userId = user.id;
+    }
+    const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", userId);
     const appeal = store.get<{ status: string; resolution: string; updatedAt: string }>(
       "SELECT status,resolution,updatedAt FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' ORDER BY createdAt DESC LIMIT 1",
-      user.id,
-      user.id,
+      userId, userId,
     );
     res.json({ blocked: !!restriction, reason: restriction?.reason ?? "", appeal: appeal ?? null });
   });
   app.post("/api/auth/appeals", authLimiter, async (req, res) => {
     const input = z.object({
-      email: z.email().max(254).transform((value) => value.toLowerCase()),
-      password: z.string().min(1).max(128),
       description: text(10, 2000),
+      email: z.email().max(254).transform((value) => value.toLowerCase()).optional(),
+      password: z.string().min(1).max(128).optional(),
     }).strict().parse(req.body);
-    const user = store.get<User & { password: string }>(
-      "SELECT * FROM users WHERE email=?",
-      input.email,
-    );
-    const valid = await passwordMatches(
-      input.password,
-      user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`,
-    );
-    if (!user || !valid)
-      throw new HttpError(401, "Неверный email или пароль.");
-    const restriction = store.get<{ reason: string }>(
-      "SELECT reason FROM account_restrictions WHERE userId=?",
-      user.id,
-    );
-    if (!restriction)
-      throw new HttpError(409, "Для этого аккаунта апелляция не требуется.");
+    let userId = getAppealSessionUser(req)?.id;
+    if (!userId && input.email && input.password) {
+      const user = store.get<User & { password: string }>("SELECT * FROM users WHERE email=?", input.email);
+      const valid = await passwordMatches(input.password, user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`);
+      if (!user || !valid) throw new HttpError(401, "Неверный email или пароль.");
+      userId = user.id;
+    }
+    if (!userId) throw new HttpError(401, "Подтвердите вход через email, Google или Telegram.");
+    const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", userId);
+    if (!restriction) throw new HttpError(409, "Для этого аккаунта апелляция не требуется.");
     const existing = store.get<{ id: string }>(
       "SELECT id FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' AND status='open'",
-      user.id,
-      user.id,
+      userId, userId,
     );
-    if (existing)
-      throw new HttpError(409, "Ваша апелляция уже отправлена. Дождитесь ответа оператора.");
+    if (existing) throw new HttpError(409, "Ваша апелляция уже отправлена. Дождитесь ответа оператора.");
     const id = randomUUID();
     store.transaction(() => {
       store.run(
         "INSERT INTO reports (id,targetType,targetId,reporterId,category,description,createdAt,updatedAt) VALUES (?,'user',?,?,'appeal',?,?,?)",
-        id, user.id, user.id, input.description, now(), now(),
+        id, userId, userId, input.description, now(), now(),
       );
       for (const operator of store.all<{ userId: string }>(
         "SELECT userId FROM operator_access WHERE userId NOT IN (SELECT userId FROM account_restrictions)",
@@ -1145,7 +1202,8 @@ export function createApp(options: AppOptions = {}) {
     });
     res.json({ ok: true });
   });
-  registerConversationRoutes(app, store, requireUser, publicListings, telegramBotToken, uploadDir);
+  const listingChat = registerConversationRoutes(app, store, requireUser, publicListings, telegramBotToken, uploadDir);
+  registerListingDealRoutes(app, store, requireUser, requireMarketplaceUser, listingChat);
   registerMessengerInterestRoutes(app, store, requireUser, {
     sendEmail: options.sendMessengerInterestEmail,
     adminEmail: options.messengerInterestEmail ?? "cap7goo@gmail.com",
@@ -1175,6 +1233,8 @@ export function createApp(options: AppOptions = {}) {
         maxPrice: z.coerce.number().min(0).max(1000000).optional(),
         minRating: z.coerce.number().min(0).max(5).optional(),
         verified: z.enum(["1"]).optional(),
+        free: z.enum(["1"]).optional(),
+        exchange: z.enum(["1"]).optional(),
         limit: z.coerce.number().int().min(1).max(100).default(60),
         offset: z.coerce.number().int().min(0).max(100000).default(0),
       })
@@ -1207,12 +1267,15 @@ export function createApp(options: AppOptions = {}) {
       where.push("l.category=?");
       params.push(input.category);
     }
-    if (input.cities?.length) {
-      where.push(`(l.city IN (${input.cities.map(() => "?").join(",")}) OR EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id AND sc.city IN (${input.cities.map(() => "?").join(",")})))`);
-      params.push(...input.cities, ...input.cities);
-    } else if (input.city && input.city !== "Вся Черногория") {
-      where.push("(l.city=? OR EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id AND sc.city=?))");
-      params.push(input.city, input.city);
+    const cities = input.cities?.length
+      ? input.cities
+      : input.city && input.city !== "Вся Черногория" ? [input.city] : [];
+    if (cities.length) {
+      // Онлайн-услуга доступна из любого города, поэтому подходит к любому выбору.
+      const areas = [...new Set([...cities, ONLINE])];
+      const marks = areas.map(() => "?").join(",");
+      where.push(`(l.city IN (${marks}) OR EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id AND sc.city IN (${marks})))`);
+      params.push(...areas, ...areas);
     }
     const search = input.q?.trim();
     if (search) {
@@ -1222,18 +1285,12 @@ export function createApp(options: AppOptions = {}) {
       params.push(search);
     }
     if (input.minPrice !== undefined) {
-      where.push("l.negotiablePrice=0");
-      where.push(
-        "NOT EXISTS (SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0)",
-      );
+      where.push(exactPrice);
       where.push("l.price>=?");
       params.push(input.minPrice);
     }
     if (input.maxPrice !== undefined) {
-      where.push("l.negotiablePrice=0");
-      where.push(
-        "NOT EXISTS (SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0)",
-      );
+      where.push(exactPrice);
       where.push("l.price<=?");
       params.push(input.maxPrice);
     }
@@ -1242,6 +1299,11 @@ export function createApp(options: AppOptions = {}) {
       params.push(input.minRating);
     }
     if (input.verified) where.push("u.verified=1");
+    const withoutPayment = [
+      ...(input.free ? [`(l.price=0 AND ${exactPrice})`] : []),
+      ...(input.exchange ? ["l.exchange=1"] : []),
+    ];
+    if (withoutPayment.length) where.push(`(${withoutPayment.join(" OR ")})`);
     const total =
       store.get<{ count: number }>(
         `SELECT COUNT(*) AS count FROM listings l JOIN users u ON u.id=l.providerId WHERE ${where.join(" AND ")}`,
@@ -1251,9 +1313,9 @@ export function createApp(options: AppOptions = {}) {
     const relevance = titleSearch ? "catalog_match(l.title,?) DESC," : "";
     const ordering =
       input.sort === "price"
-        ? "l.negotiablePrice ASC,EXISTS(SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0) ASC,l.price ASC,l.id ASC"
+        ? "(l.negotiablePrice OR l.exchange) ASC,EXISTS(SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0) ASC,l.price ASC,l.id ASC"
         : input.sort === "price_desc"
-          ? "l.negotiablePrice ASC,EXISTS(SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0) ASC,l.price DESC,l.id ASC"
+          ? "(l.negotiablePrice OR l.exchange) ASC,EXISTS(SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0) ASC,l.price DESC,l.id ASC"
           : input.sort === "newest"
             ? "l.createdAt DESC,COALESCE((SELECT ls.messageId FROM listing_sources ls WHERE ls.listingId=l.id),0) DESC,l.id ASC"
             : input.sort === "rating"
@@ -1278,6 +1340,7 @@ export function createApp(options: AppOptions = {}) {
         tags: JSON.parse(String(l.tags)),
         providerVerified: Boolean(l.providerVerified),
         negotiablePrice: Boolean(l.negotiablePrice),
+        exchange: Boolean(l.exchange),
       }));
     return { items: attachListingSources(store, items), total };
   }
@@ -1332,6 +1395,7 @@ export function createApp(options: AppOptions = {}) {
           serviceCities: JSON.parse(String(item.serviceCities ?? "[]")),
           providerVerified: Boolean(item.providerVerified),
           negotiablePrice: Boolean(item.negotiablePrice),
+        exchange: Boolean(item.exchange),
           ...(member?.id === item.providerId || member?.isOperator
             ? {
                 hidden: !!hidden,
@@ -1351,6 +1415,33 @@ export function createApp(options: AppOptions = {}) {
     storage: multer.memoryStorage(),
     limits: { fileSize: maxListingPhotoBytes, files: maxListingPhotos, fields: 1, fieldSize: 64 * 1024 },
   }).array("photos", maxListingPhotos);
+  app.post("/api/listings/:id/resume", requireUser, (req: AuthRequest, res) => {
+    const id = String(req.params.id);
+    const listing = store.get<{ id: string; providerId: string; title: string }>(
+      "SELECT id,providerId,title FROM listings WHERE id=?",
+      id,
+    );
+    if (!listing) throw new HttpError(404, "Объявление не найдено.");
+    if (listing.providerId !== req.user!.id)
+      throw new HttpError(403, "Возобновить объявление может только его автор.");
+    if (store.get("SELECT listingId FROM listing_moderation WHERE listingId=?", id))
+      throw new HttpError(403, "Объявление скрыто модератором. Обратитесь в поддержку.");
+    if (store.get("SELECT userId FROM account_restrictions WHERE userId=?", req.user!.id))
+      throw new HttpError(403, "Для аккаунта действуют ограничения.");
+    const resumed = store.run(
+      "DELETE FROM listing_response_suspensions WHERE listingId=? AND providerId=?",
+      id,
+      req.user!.id,
+    );
+    if (!resumed.changes)
+      throw new HttpError(409, "Объявление уже активно или не находится на паузе.");
+    store.notify(
+      req.user!.id,
+      `Объявление «${listing.title}» снова доступно на витрине. Вы возобновили приём заказов.`,
+      "/dashboard?tab=listings",
+    );
+    res.json({ id, resumed: true });
+  });
   app.patch(
     "/api/listings/:id",
     requireUser,
@@ -1405,6 +1496,7 @@ export function createApp(options: AppOptions = {}) {
         serviceCities: JSON.parse(String(item.serviceCities ?? "[]")),
         providerVerified: Boolean(item.providerVerified),
         negotiablePrice: Boolean(item.negotiablePrice),
+        exchange: Boolean(item.exchange),
       }));
     res.json({
       provider: { ...provider, verified: Boolean(provider.verified) },
@@ -1466,8 +1558,9 @@ export function createApp(options: AppOptions = {}) {
       }
       const input = listingFields
         .extend({
-          price: money.nullable(),
+          price: listingPrice.nullable(),
           negotiablePrice: z.boolean().default(false),
+          exchange: z.boolean().default(false),
           image: z
             .enum([
               "repair",
@@ -1475,14 +1568,16 @@ export function createApp(options: AppOptions = {}) {
               "auto",
               "wellness",
               "business",
+              "education",
               "market",
               "delivery",
               "home",
             ])
             .default("home"),
         })
-        .refine((value) => value.negotiablePrice || value.price !== null, {
-          message: "Укажите цену объявления или выберите договорную цену.",
+        .refine(singlePriceType, singlePriceTypeError)
+        .refine((value) => value.negotiablePrice || value.exchange || value.price !== null, {
+          message: "Укажите цену или выберите «По договорённости», «Бесплатно» или «Обмен».",
         })
         .parse(body);
       const id = randomUUID();
@@ -1491,15 +1586,16 @@ export function createApp(options: AppOptions = {}) {
         throw new HttpError(413, "Общий размер фотографий превышает 5 МБ.");
       store.transaction(() => {
         store.run(
-          "INSERT INTO listings (id,providerId,title,description,category,city,price,negotiablePrice,unit,image,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO listings (id,providerId,title,description,category,city,price,negotiablePrice,exchange,unit,image,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
           id,
           req.user!.id,
           input.title,
           input.description,
           input.category,
           expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city])[0] ?? input.city,
-          input.price ?? 0,
+          input.exchange ? 0 : (input.price ?? 0),
           Number(input.negotiablePrice),
+          Number(input.exchange),
           input.unit,
           `/images/${input.image}.jpg`,
           now(),
@@ -1557,6 +1653,7 @@ export function createApp(options: AppOptions = {}) {
             serviceCities: JSON.parse(String(l.serviceCities ?? "[]")),
             providerVerified: Boolean(l.providerVerified),
             negotiablePrice: Boolean(l.negotiablePrice),
+        exchange: Boolean(l.exchange),
           })),
       ),
     }),
@@ -1678,7 +1775,7 @@ export function createApp(options: AppOptions = {}) {
       );
       for (const serviceCity of expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city]))
         store.run("INSERT OR IGNORE INTO request_service_cities (requestId,city) VALUES (?,?)", id, serviceCity);
-      const requestedCities = expandServiceArea(input.serviceAreaType, input.serviceCities.length ? input.serviceCities : [input.city]);
+      const requestedCities = [...expandServiceArea(input.serviceAreaType, input.serviceCities.length ? input.serviceCities : [input.city]), ONLINE];
       const providers = store.all<{ id: string }>(
         `SELECT DISTINCT u.id FROM users u JOIN listings l ON l.providerId=u.id
          WHERE u.role IN ('customer','provider') AND u.id NOT LIKE 'source-%'
@@ -1801,12 +1898,13 @@ export function createApp(options: AppOptions = {}) {
     },
   );
   app.post("/api/requests/:id/close", requireUser, (req: AuthRequest, res) => {
-    const item = store.get<{ id: string; customerId: string; status: string }>("SELECT id,customerId,status FROM requests WHERE id=?", String(req.params.id));
-    if (!item) throw new HttpError(404, "Заявка не найдена.");
-    if (item.customerId !== req.user!.id) throw new HttpError(403, "Закрыть набор может только автор заявки.");
-    if (item.status !== "open") throw new HttpError(409, "Набор уже закрыт.");
-    store.run("UPDATE requests SET status='closed' WHERE id=? AND status='open'", item.id);
+    closeRequest(store, String(req.params.id), req.user!.id);
     res.json({ ok: true });
+  });
+  app.patch("/api/requests/:id", requireUser, (req: AuthRequest, res) => {
+    const id = String(req.params.id);
+    updateRequest(store, id, req.user!.id, requestUpdate.parse(req.body));
+    res.json({ id });
   });
   app.post("/api/offers/:id/accept", requireUser, (req: AuthRequest, res) => {
     const offer = store.get<Offer>(
@@ -1889,6 +1987,22 @@ export function createApp(options: AppOptions = {}) {
         `/orders/${id}`,
         "executor_selected",
       );
+      // Пока есть свободные места, остальных ещё могут выбрать.
+      if (filled) {
+        const notSelected = store.all<{ providerId: string }>(
+          `SELECT providerId FROM offers WHERE requestId=?
+           AND providerId NOT IN (SELECT providerId FROM orders WHERE requestId=?)`,
+          item.id,
+          item.id,
+        );
+        for (const { providerId } of notSelected)
+          store.notify(
+            providerId,
+            `По заявке «${item.title}» выбрали другого исполнителя.`,
+            `/requests/${item.id}`,
+            "executor_not_selected",
+          );
+      }
     });
     res.status(201).json({ id });
   });
@@ -1907,7 +2021,7 @@ export function createApp(options: AppOptions = {}) {
       ),
       listings: attachListingSources(store, store
         .all(
-          `SELECT l.*,u.name providerName,u.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) providerReviewCount,u.verified providerVerified,CASE WHEN EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id) THEN (SELECT json_group_array(city) FROM listing_service_cities sc WHERE sc.listingId=l.id) ELSE json_array(l.city) END serviceCities,EXISTS(SELECT 1 FROM listing_moderation lm WHERE lm.listingId=l.id) hidden,COALESCE((SELECT reason FROM listing_moderation lm WHERE lm.listingId=l.id),'') moderationReason FROM listings l JOIN users u ON u.id=l.providerId WHERE l.providerId=? ORDER BY l.createdAt DESC`,
+          `SELECT l.*,u.name providerName,u.rating providerRating,(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) providerReviewCount,u.verified providerVerified,EXISTS(SELECT 1 FROM listing_response_suspensions rs WHERE rs.listingId=l.id AND rs.providerId=l.providerId) responseSuspended,CASE WHEN EXISTS(SELECT 1 FROM listing_service_cities sc WHERE sc.listingId=l.id) THEN (SELECT json_group_array(city) FROM listing_service_cities sc WHERE sc.listingId=l.id) ELSE json_array(l.city) END serviceCities,EXISTS(SELECT 1 FROM listing_moderation lm WHERE lm.listingId=l.id) hidden,COALESCE((SELECT reason FROM listing_moderation lm WHERE lm.listingId=l.id),'') moderationReason FROM listings l JOIN users u ON u.id=l.providerId WHERE l.providerId=? ORDER BY l.createdAt DESC`,
           u.id,
         )
         .map((l: any) => ({
@@ -1915,8 +2029,10 @@ export function createApp(options: AppOptions = {}) {
           tags: JSON.parse(l.tags),
           serviceCities: JSON.parse(String(l.serviceCities ?? "[]")),
           hidden: !!l.hidden,
+          responseSuspended: !!l.responseSuspended,
           providerVerified: !!l.providerVerified,
           negotiablePrice: !!l.negotiablePrice,
+          exchange: !!l.exchange,
         }))),
       incidents:
         u.role === "arbiter"
@@ -1980,17 +2096,22 @@ export function createApp(options: AppOptions = {}) {
             in_transit: ["arrived"],
             arrived: ["completed"],
           }
-        : { confirmed: ["in_progress"], in_progress: ["completed"] };
+        : { confirmed: ["completed"], in_progress: ["completed"] };
     if (!allowed[order.status]?.includes(input.status))
       throw new HttpError(
         409,
         "Такой переход статуса недоступен. Обновите страницу.",
       );
-    if (input.status === "completed" ? !customer : !provider)
+    const serviceCompletion = order.kind === "service" && input.status === "completed";
+    if (input.status === "completed"
+      ? serviceCompletion ? !(customer || provider) : !customer
+      : !provider)
       throw new HttpError(
         403,
         input.status === "completed"
-          ? "Получение подтверждает заказчик."
+          ? serviceCompletion
+            ? "Завершение сделки доступно только её участникам."
+            : "Получение подтверждает заказчик."
           : "Этот статус обновляет исполнитель.",
       );
     store.transaction(() => {

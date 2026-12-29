@@ -1,5 +1,5 @@
 import { useUiText } from "./lib";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
@@ -18,8 +18,11 @@ import { CATEGORIES, CITIES, type Listing } from "../shared/types";
 import { api, json, useAuth, useI18n, useToast } from "./lib";
 import { Field, FormError, Modal } from "./components/ui";
 import { AuthProviders } from "./components/AuthProviders";
+import { PriceTypePicker } from "./components/PriceTypePicker";
 import { ServiceAreaPicker } from "./components/ServiceAreaPicker";
+import type { ServiceAreaType } from "../shared/service-area";
 import { categoryName, cityName } from "./market-copy";
+import { priceFields, priceTypeLabel, type PriceType } from "../shared/listing-price";
 import type { RequestDraft } from "../shared/assistant-stream";
 import type { CharterDocument } from "../shared/charter";
 import { maxListingPhotos } from "../shared/listing-edit";
@@ -46,6 +49,7 @@ const categoryImage: Record<string, string> = {
   auto: "auto",
   beauty: "wellness",
   business: "business",
+  education: "education",
   goods: "market",
   delivery: "delivery",
 };
@@ -55,11 +59,13 @@ export function AuthModal({
   onClose,
   onSuccess,
   googleEmailExists = false,
+  googleAccountBlocked = false,
 }: {
   demo: boolean;
   onClose: () => void;
   onSuccess: () => void;
   googleEmailExists?: boolean;
+  googleAccountBlocked?: boolean;
 }) {
   const tr = useUiText();
   const toast = useToast();
@@ -87,6 +93,24 @@ export function AuthModal({
   const [pending, setPending] = useState(false);
   const auth = useAuth();
   const qc = useQueryClient();
+  function applyBlocked(result: { blocked: true; reason: string; appeal?: { status: string; resolution: string; updatedAt: string } | null }) {
+    setError("");
+    setBlockedReason(result.reason);
+    setBlockedCredentials(null);
+    setAppealStatus(result.appeal ?? null);
+  }
+  useEffect(() => {
+    if (!googleAccountBlocked) return;
+    void setAuthOpenForBlocked();
+  }, [googleAccountBlocked]);
+  async function setAuthOpenForBlocked() {
+    try {
+      const status = await api<{ blocked: boolean; reason: string; appeal: { status: string; resolution: string; updatedAt: string } | null }>("/auth/appeals/status", { method: "POST", body: json({}) });
+      if (status.blocked) applyBlocked({ blocked: true, reason: status.reason, appeal: status.appeal });
+    } catch {
+      setError("Не удалось проверить статус блокировки. Повторите вход.");
+    }
+  }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
@@ -111,6 +135,7 @@ export function AuthModal({
       setError(message);
       const blocked = message.match(/^Аккаунт заблокирован\. Причина: ([\s\S]+)$/);
       if (blocked && mode === "login") {
+        setError("");
         setBlockedReason(blocked[1]);
         setBlockedCredentials(loginCredentials);
         try {
@@ -173,8 +198,9 @@ export function AuthModal({
             setError("");
             setPending(true);
             try {
-              await auth.emailCodeLogin(emailForCode, emailCode);
-              onSuccess();
+              const result = await auth.emailCodeLogin(emailForCode, emailCode);
+              if (result?.blocked) applyBlocked(result);
+              else onSuccess();
             } catch (e) {
               setError((e as Error).message);
             } finally {
@@ -358,7 +384,7 @@ export function AuthModal({
         </button>
       </form>
       )}
-      {blockedReason && blockedCredentials && (
+      {blockedReason && (
         <section className="form-stack" aria-label={tr("Апелляция на блокировку")}>
           <div className="form-error" role="alert">
             <strong>{tr("Доступ к аккаунту ограничен")}</strong>
@@ -383,7 +409,7 @@ export function AuthModal({
               try {
                 await api("/auth/appeals", {
                   method: "POST",
-                  body: json({ ...blockedCredentials, description: appealText }),
+                  body: json({ ...(blockedCredentials ?? {}), description: appealText }),
                 });
                 setAppealStatus({ status: "open", resolution: "", updatedAt: new Date().toISOString() });
                 toast(tr("Апелляция отправлена"), "success");
@@ -420,7 +446,7 @@ export function AuthModal({
           </button>
         </div>
       )}
-      {!emailCodeMode && mode === "login" && <AuthProviders mode="login" onSuccess={onSuccess} />}
+      {!emailCodeMode && mode === "login" && <AuthProviders mode="login" onSuccess={onSuccess} onBlocked={applyBlocked} />}
       {demo && !emailCodeMode && (
         <div className="demo-login">
           <span>{tr("ПОЗНАКОМИТЬСЯ БЕЗ РЕГИСТРАЦИИ")}</span>
@@ -594,6 +620,9 @@ export function CreateModal({
   const [selectedCategory, setSelectedCategory] = useState(
     drafts[initialKind]?.category ?? preset?.category ?? "repair",
   );
+  const [priceType, setPriceType] = useState<PriceType>(
+    (drafts.listing?.priceType as PriceType | undefined) ?? "price",
+  );
   const [listingPhotos, setListingPhotos] = useState<File[]>([]);
   const [listingPhotoError, setListingPhotoError] = useState("");
   const [listingStep, setListingStep] = useState(0);
@@ -605,6 +634,7 @@ export function CreateModal({
     queryFn: () => api<{ listingAiEnabled?: boolean }>("/meta"),
   });
   const listingForm = useRef<HTMLFormElement>(null);
+  const descriptionTextarea = useRef<HTMLTextAreaElement>(null);
   const qc = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
@@ -634,8 +664,7 @@ export function CreateModal({
       if (kind === "listing") {
         const listing = {
           ...body,
-          price: values.negotiablePrice === "on" || values.price === "" ? null : Number(values.price),
-          negotiablePrice: values.negotiablePrice === "on",
+          ...priceFields(priceType, values.price),
           image: categoryImage[selectedCategory] ?? "home",
         };
         if (!listingPhotos.length) {
@@ -681,6 +710,14 @@ export function CreateModal({
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     mutation.mutate(new FormData(e.currentTarget));
+  }
+  // Зону выбирают кнопками, они не вызывают onChange формы: забираем поля перед уходом с шага.
+  function openListingStep(step: number) {
+    if (listingForm.current) {
+      const values = Object.fromEntries(new FormData(listingForm.current)) as Record<string, string>;
+      setDrafts((current) => ({ ...current, listing: { ...current.listing, ...values } }));
+    }
+    setListingStep(step);
   }
   return (
     <Modal
@@ -757,8 +794,6 @@ export function CreateModal({
             new FormData(event.currentTarget),
           ) as Record<string, string>;
           const currentDraft = { ...drafts[kind], ...values };
-          if (kind === "listing" && !("negotiablePrice" in values))
-            delete currentDraft.negotiablePrice;
           const next = { ...drafts, [kind]: currentDraft };
           setDrafts(next);
           try {
@@ -834,6 +869,7 @@ export function CreateModal({
           }
         >
           <textarea
+            ref={descriptionTextarea}
             name="description"
             defaultValue={
               draft.description ??
@@ -854,6 +890,7 @@ export function CreateModal({
         {kind === "listing" && (
           <div className="form-stack">
             {aiStatus.data?.listingAiEnabled ? (
+              <>
               <button
                 type="button"
                 className="button secondary full"
@@ -872,11 +909,9 @@ export function CreateModal({
                   setAiBusy(true);
                   setAiError("");
                   try {
-                    let serviceArea = String(values.city ?? user?.city ?? "Будва");
-                    try {
-                      const cities = JSON.parse(String(values.serviceCities ?? "[]"));
-                      if (Array.isArray(cities) && cities.length) serviceArea = cities.join(", ");
-                    } catch {}
+                    // The service-area step comes after the AI description step.
+                    // For a new listing, never infer its city from profile/default form values.
+                    const serviceArea = String(preset?.city ?? "").trim();
                     const response = await api<{ description: string }>("/listings/ai-description", {
                       method: "POST",
                       body: json({
@@ -885,9 +920,7 @@ export function CreateModal({
                         description: String(values.description ?? ""),
                         category: String(values.category ?? selectedCategory),
                         city: serviceArea,
-                        price: values.negotiablePrice === "on"
-                          ? "По договорённости"
-                          : String(values.price ?? ""),
+                        price: priceTypeLabel[priceType] ?? String(values.price ?? ""),
                         unit: String(values.unit ?? "услуга"),
                       }),
                     });
@@ -895,6 +928,7 @@ export function CreateModal({
                     if (description.length < 20) {
                       throw new Error(tr("ИИ не смог подготовить описание. Добавьте подробности вручную."));
                     }
+                    if (descriptionTextarea.current) descriptionTextarea.current.value = description;
                     const next = { ...drafts, listing: { ...values, description } };
                     setDrafts(next);
                     try {
@@ -910,6 +944,47 @@ export function CreateModal({
               >
                 {aiBusy ? tr("ИИ готовит описание…") : tr("Составить описание с ИИ")}
               </button>
+
+              <button
+                type="button"
+                className="button secondary full"
+                disabled={aiBusy}
+                onClick={async () => {
+                  const currentText = descriptionTextarea.current?.value.trim()
+                    || String(draft.description ?? preset?.description ?? "").trim();
+                  if (currentText.length < 20) {
+                    setAiError(tr("Сначала добавьте текст объявления — не менее 20 символов."));
+                    return;
+                  }
+                  setAiBusy(true);
+                  setAiError("");
+                  try {
+                    const response = await api<{ description: string }>("/listings/ai-improve", {
+                      method: "POST",
+                      body: json({ language, text: currentText }),
+                    });
+                    const improved = response.description.trim();
+                    if (improved.length < 20) {
+                      throw new Error(tr("ИИ не смог улучшить текст. Попробуйте ещё раз."));
+                    }
+                    if (descriptionTextarea.current) descriptionTextarea.current.value = improved;
+                    const formValues: Record<string, string> = {};
+                    for (const [key, value] of new FormData(listingForm.current ?? undefined)) {
+                      formValues[key] = String(value);
+                    }
+                    const next = { ...drafts, listing: { ...draft, ...formValues, description: improved } };
+                    setDrafts(next);
+                    try { sessionStorage.setItem(draftKey, JSON.stringify(next)); } catch {}
+                  } catch (error) {
+                    setAiError((error as Error).message);
+                  } finally {
+                    setAiBusy(false);
+                  }
+                }}
+              >
+                {aiBusy ? tr("ИИ улучшает текст…") : tr("Улучшить объявление с помощью AI")}
+              </button>
+              </>
             ) : (
               <p className="form-hint">
                 {tr("ИИ-помощник пока не подключён на сервере. Можно заполнить описание самостоятельно.")}
@@ -940,7 +1015,8 @@ export function CreateModal({
           )}
           <ServiceAreaPicker
             defaultCities={savedServiceCities(draft.serviceCities, draft.city ?? preset?.city ?? user?.city ?? "Будва")}
-            defaultType={(draft.serviceAreaType as "selected" | "coast" | "country") ?? "selected"}
+            defaultType={(draft.serviceAreaType as ServiceAreaType) ?? "selected"}
+            allowOnline={kind === "listing"}
           />
         </div>
           </>
@@ -952,51 +1028,35 @@ export function CreateModal({
             <input name="requestedPerformers" type="number" min={1} max={100} step={1} defaultValue={draft.requestedPerformers ?? "1"} required />
           </Field>
         )}
+        {kind === "listing" && (
+          <PriceTypePicker value={priceType} onChange={setPriceType} />
+        )}
+        {(kind !== "listing" || priceType === "price") && (
         <div className="form-row">
-          <div className="price-field-with-toggle">
-            <Field
-              label={kind === "listing" ? tr("Стоимость от, €") : tr("Бюджет, €")}
-              hint={
-                kind === "listing"
-                  ? undefined
-                  : tr("Можно оставить 0 — обсудите в откликах.")
+          <Field
+            label={kind === "listing" ? tr("Стоимость от, €") : tr("Бюджет, €")}
+            hint={
+              kind === "listing"
+                ? undefined
+                : tr("Можно оставить 0 — обсудите в откликах.")
+            }
+          >
+            <input
+              name={kind === "listing" ? "price" : "budget"}
+              type="number"
+              min={kind === "listing" ? 1 : 0}
+              max={1000000}
+              step="0.01"
+              defaultValue={
+                draft[kind === "listing" ? "price" : "budget"] ??
+                requestPreset?.budget ??
+                preset?.price ??
+                ""
               }
-            >
-              <input
-                name={kind === "listing" ? "price" : "budget"}
-                type="number"
-                min={kind === "listing" ? 1 : 0}
-                max={1000000}
-                step="0.01"
-                defaultValue={
-                  draft[kind === "listing" ? "price" : "budget"] ??
-                  requestPreset?.budget ??
-                  preset?.price ??
-                  ""
-                }
-                required={kind === "listing" && draft.negotiablePrice !== "on"}
-                placeholder={tr("По договорённости")}
-              />
-            </Field>
-            {kind === "listing" && (
-              <label className="negotiable-price-toggle">
-                <input
-                  type="checkbox"
-                  name="negotiablePrice"
-                  defaultChecked={draft.negotiablePrice === "on"}
-                  aria-label={tr("Договорная цена")}
-                  onChange={(event) => {
-                    const priceInput = listingForm.current?.elements.namedItem("price") as HTMLInputElement | null;
-                    if (priceInput) {
-                      priceInput.required = !event.currentTarget.checked;
-                      if (event.currentTarget.checked) priceInput.value = "";
-                    }
-                  }}
-                />
-                <span>{tr("Договорная цена")}</span>
-              </label>
-            )}
-          </div>
+              required={kind === "listing"}
+              placeholder={kind === "listing" ? undefined : tr("По договорённости")}
+            />
+          </Field>
           {kind === "listing" && (
             <Field label={tr("За что")}>
               <select
@@ -1013,6 +1073,7 @@ export function CreateModal({
             </Field>
           )}
         </div>
+        )}
         {kind === "listing" && (
           <Field
             label={tr("Фотографии объявления")}
@@ -1108,7 +1169,7 @@ export function CreateModal({
                   className={listingStep === index ? "active" : ""}
                   aria-current={listingStep === index ? "step" : undefined}
                   disabled={mutation.isPending || index > listingStep}
-                  onClick={() => setListingStep(index)}
+                  onClick={() => openListingStep(index)}
                 >
                   {index + 1}. {label}
                 </button>
@@ -1120,7 +1181,7 @@ export function CreateModal({
                 className="button primary full"
                 onClick={() => {
                   if (listingForm.current?.reportValidity()) {
-                    setListingStep((step) => Math.min(2, step + 1));
+                    openListingStep(Math.min(2, listingStep + 1));
                   }
                 }}
               >
@@ -1130,7 +1191,7 @@ export function CreateModal({
               <button
                 type="button"
                 className="button secondary full"
-                onClick={() => setListingStep(0)}
+                onClick={() => openListingStep(0)}
               >
                 {tr("Вернуться к описанию")}
               </button>

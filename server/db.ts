@@ -7,7 +7,7 @@ import { migrateUnifiedConversations } from "./conversation-migration.js";
 import { initializePm104 } from "./pm104-response-timeout.js";
 import { describeError, LogStore, toRecord, type LogInput, type LogRecord } from "./logs.js";
 
-export type NotificationEventType = "request_match" | "executor_selected" | "deal_status";
+export type NotificationEventType = "request_match" | "executor_selected" | "executor_not_selected" | "deal_status";
 
 export class Store {
   db: DatabaseSync;
@@ -63,7 +63,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS charter_acceptances_version ON charter_acceptances(version);
       CREATE TABLE IF NOT EXISTS listings (
         id TEXT PRIMARY KEY, providerId TEXT NOT NULL REFERENCES users(id), title TEXT NOT NULL, description TEXT NOT NULL,
-        category TEXT NOT NULL, city TEXT NOT NULL, price REAL NOT NULL CHECK(price>=0), negotiablePrice INTEGER NOT NULL DEFAULT 0 CHECK(negotiablePrice IN (0,1)), unit TEXT NOT NULL,
+        category TEXT NOT NULL, city TEXT NOT NULL, price REAL NOT NULL CHECK(price>=0), negotiablePrice INTEGER NOT NULL DEFAULT 0 CHECK(negotiablePrice IN (0,1)), exchange INTEGER NOT NULL DEFAULT 0 CHECK(exchange IN (0,1)), unit TEXT NOT NULL,
         image TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', reviewCount INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS requests (
@@ -126,19 +126,22 @@ export class Store {
     if (!requestColumns.some((column) => column.name === "requestedPerformers"))
       this.db.exec("ALTER TABLE requests ADD COLUMN requestedPerformers INTEGER NOT NULL DEFAULT 1 CHECK(requestedPerformers BETWEEN 1 AND 100)");
     const ordersSql = (this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'").get() as { sql: string } | undefined)?.sql ?? "";
-    if (/requestId TEXT UNIQUE/i.test(ordersSql)) {
+    // Перестраиваем таблицу, если в ней остались старые ограничения: одна сделка на заявку (PM-96) и цена только больше нуля (PM-87).
+    if (/requestId TEXT UNIQUE|CHECK\(price>0\)/i.test(ordersSql)) {
       this.db.exec("PRAGMA foreign_keys=OFF");
       try {
         this.db.exec(`
-          CREATE TABLE orders_pm96 (
+          BEGIN;
+          CREATE TABLE orders_rebuilt (
             id TEXT PRIMARY KEY, customerId TEXT NOT NULL REFERENCES users(id), providerId TEXT NOT NULL REFERENCES users(id),
             requestId TEXT REFERENCES requests(id), title TEXT NOT NULL, kind TEXT NOT NULL, city TEXT NOT NULL,
-            price REAL NOT NULL CHECK(price>0), status TEXT NOT NULL DEFAULT 'confirmed', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL
+            price REAL NOT NULL CHECK(price>=0), status TEXT NOT NULL DEFAULT 'confirmed', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL
           );
-          INSERT INTO orders_pm96 SELECT id,customerId,providerId,requestId,title,kind,city,price,status,createdAt,updatedAt FROM orders;
+          INSERT INTO orders_rebuilt SELECT id,customerId,providerId,requestId,title,kind,city,price,status,createdAt,updatedAt FROM orders;
           DROP TABLE orders;
-          ALTER TABLE orders_pm96 RENAME TO orders;
+          ALTER TABLE orders_rebuilt RENAME TO orders;
           CREATE INDEX IF NOT EXISTS orders_parties ON orders(customerId,providerId);
+          COMMIT;
         `);
       } finally {
         this.db.exec("PRAGMA foreign_keys=ON");
@@ -155,6 +158,8 @@ export class Store {
     const listingColumns = this.db.prepare("PRAGMA table_info(listings)").all() as { name: string }[];
     if (!listingColumns.some((column) => column.name === "negotiablePrice"))
       this.db.exec("ALTER TABLE listings ADD COLUMN negotiablePrice INTEGER NOT NULL DEFAULT 0 CHECK(negotiablePrice IN (0,1))");
+    if (!listingColumns.some((column) => column.name === "exchange"))
+      this.db.exec("ALTER TABLE listings ADD COLUMN exchange INTEGER NOT NULL DEFAULT 0 CHECK(exchange IN (0,1))");
     this.transaction(() =>
       this.db.exec(`
       CREATE TABLE IF NOT EXISTS operator_access (userId TEXT PRIMARY KEY REFERENCES users(id), createdAt TEXT NOT NULL);
