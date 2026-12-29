@@ -178,6 +178,36 @@ function mount(path = "/") {
     </MemoryRouter>,
   );
 }
+
+test("the consent modal displays the complete charter and requires explicit acceptance", async () => {
+  fixture.store.close();
+  fixture = createApp({
+    store: new Store(":memory:"),
+    demo: true,
+    deliveryEnabled: true,
+    requireCharter: true,
+    dataDir: dir,
+    origin: "http://blizu.test",
+  });
+  agent = request.agent(fixture.app);
+  await agent.post("/api/auth/demo").send({ role: "customer" }).expect(200);
+  mount();
+
+  const dialog = within(await screen.findByRole("dialog", { name: "Правила использования Blizu" }));
+  await dialog.findByRole("heading", { name: "1. Смысл площадки" });
+  await dialog.findByRole("heading", { name: "2. Честные условия, общение и ограничения" });
+  await dialog.findByRole("heading", { name: "3. Основания для скрытия объявлений и блокировки аккаунта" });
+  assert.equal(dialog.getAllByRole("listitem").length, 8);
+  assert.equal(dialog.queryByText(/Это краткое описание для тестирования/), null);
+  const accept = dialog.getByRole("button", { name: "Принять и продолжить" }) as HTMLButtonElement;
+  assert.equal(accept.disabled, true);
+  fireEvent.click(dialog.getByRole("checkbox", { name: "Я ознакомился(-ась) с правилами использования Blizu и принимаю их." }));
+  assert.equal(accept.disabled, false);
+  fireEvent.click(accept);
+  await waitFor(() => assert.equal(screen.queryByRole("dialog", { name: "Правила использования Blizu" }), null));
+  assert.equal((await agent.get("/api/auth/me").expect(200)).body.user.charterAccepted, true);
+});
+
 async function cards() {
   await waitFor(() => assert.equal(screen.getAllByRole("article").length, 12));
   return screen.getAllByRole("article");

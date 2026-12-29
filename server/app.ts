@@ -63,6 +63,7 @@ import { expandServiceArea } from "../shared/service-area.js";
 import { markConversationActive } from "./conversation-presence.js";
 import { registerMessengerInterestRoutes } from "./messenger-interest.js";
 import { registerListingDescriptionRoute } from "./perplexity-listing.js";
+import { charterDocument, CURRENT_CHARTER_VERSION } from "../shared/charter.js";
 
 const scryptAsync = promisify(scrypt);
 const userSelect = "id,name,email,city,role,contact,rating,verified";
@@ -208,7 +209,7 @@ export function createApp(options: AppOptions = {}) {
   const production = options.production ?? false;
   const deliveryEnabled = options.deliveryEnabled ?? false;
   const requireCharter = options.requireCharter ?? false;
-  const charterVersion = options.charterVersion ?? "2026-12-15";
+  const charterVersion = options.charterVersion ?? CURRENT_CHARTER_VERSION;
   const emailCodePepper = options.emailCodePepper ?? "";
   const sendEmailCode = options.sendEmailCode;
   const telegramBotToken = options.telegramBotToken ?? "";
@@ -809,20 +810,7 @@ export function createApp(options: AppOptions = {}) {
     startSession(res, id);
     res.redirect(appOrigin);
   });
-  app.get("/api/auth/charter", (_req, res) =>
-    res.json({
-      version: charterVersion,
-      title: "Правила использования Blizu",
-      summary: [
-        "Blizu помогает пользователям находить местные товары и услуги и связываться друг с другом.",
-        "Пользователи самостоятельно проверяют исполнителей, согласуют условия и отвечают за свои договорённости.",
-        "Оплата и возвраты происходят напрямую между сторонами; Blizu не принимает и не переводит деньги.",
-        "Нельзя размещать незаконный, вводящий в заблуждение или нарушающий права других людей контент.",
-        "Команда Blizu может ограничивать доступ и скрывать материалы при нарушении правил.",
-      ],
-      notice: "Это краткое описание для тестирования механизма согласия, а не утверждённый юридический документ. Полный текст правил и политики конфиденциальности необходимо согласовать до Production.",
-    }),
-  );
+  app.get("/api/auth/charter", (_req, res) => res.json(charterDocument(charterVersion)));
   app.post("/api/auth/charter/accept", requireAuthenticated, (req: AuthRequest, res) => {
     const input = z.object({ version: z.string().min(1).max(40) }).parse(req.body);
     if (input.version !== charterVersion)

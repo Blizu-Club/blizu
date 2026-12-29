@@ -962,9 +962,25 @@
 
 /* Required, versioned account rules confirmation. */
 .charter-modal .modal-inner {
-  width: min(100%, 560px);
+  width: min(100%, 680px);
   max-height: min(82dvh, 760px);
   overflow-y: auto;
+}
+.charter-sections {
+  display: grid;
+  gap: 20px;
+  line-height: 1.6;
+}
+.charter-section {
+  display: grid;
+  gap: 12px;
+}
+.charter-section h3,
+.charter-section p {
+  margin: 0;
+}
+.charter-section h3 {
+  line-height: 1.35;
 }
 .charter-summary {
   display: grid;
