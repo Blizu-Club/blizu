@@ -21,7 +21,7 @@ import { AuthProviders } from "./components/AuthProviders";
 import { ServiceAreaPicker } from "./components/ServiceAreaPicker";
 import { categoryName, cityName } from "./market-copy";
 import type { RequestDraft } from "../shared/assistant-stream";
-import { maxListingPhotos } from "../shared/listing-edit";
+import { maxListingPhotos, maxListingTitleLength } from "../shared/listing-edit";
 import { prepareListingPhotos, validateListingPhotos } from "./listing-photos";
 
 export type CreateKind = "request" | "delivery" | "listing";
@@ -766,15 +766,16 @@ export function CreateModal({
         <Field
           label={
             kind === "listing"
-              ? tr("Название предложения")
+              ? tr("Название предложения (необязательно)")
               : tr("Коротко о задаче")
           }
+          hint={kind === "listing" ? tr("Если оставить поле пустым, название сформируется из описания.") : undefined}
         >
           <input
             name="title"
-            required
+            required={kind !== "listing"}
             minLength={5}
-            maxLength={120}
+            maxLength={maxListingTitleLength}
             defaultValue={draft.title ?? preset?.title ?? ""}
             placeholder={
               kind === "delivery"
@@ -829,7 +830,7 @@ export function CreateModal({
               (kind === "listing" ? preset?.description : requestPreset?.description) ??
               ""
             }
-            required={kind !== "listing" || !aiStatus.data?.listingAiEnabled}
+            required
             minLength={kind === "listing" ? 20 : 15}
             maxLength={5000}
             rows={4}
@@ -854,8 +855,9 @@ export function CreateModal({
                   }
                   const values = { ...draft, ...formValues };
                   const title = String(values.title ?? "").trim();
-                  if (title.length < 5) {
-                    setAiError(tr("Сначала укажите название предложения."));
+                  const description = String(values.description ?? "").trim();
+                  if (title.length < 5 && description.length < 5) {
+                    setAiError(tr("Сначала укажите название или описание предложения."));
                     return;
                   }
                   setAiBusy(true);
@@ -871,7 +873,7 @@ export function CreateModal({
                       body: json({
                         language,
                         title,
-                        description: String(values.description ?? ""),
+                        description,
                         category: String(values.category ?? selectedCategory),
                         city: serviceArea,
                         price: values.negotiablePrice === "on"

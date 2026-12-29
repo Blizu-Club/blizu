@@ -1,17 +1,18 @@
 import { rateLimit } from "express-rate-limit";
 import type { Express, RequestHandler } from "express";
 import { z } from "zod";
+import { maxListingTitleLength } from "../shared/listing-edit.js";
 import { HttpError } from "./errors.js";
 
 const listingDescriptionInput = z.strictObject({
   language: z.enum(["ru", "en", "me"]),
-  title: z.string().trim().min(5).max(120),
+  title: z.string().trim().max(maxListingTitleLength).default(""),
   description: z.string().trim().max(2000).default(""),
   category: z.string().trim().min(1).max(80),
   city: z.string().trim().min(1).max(240),
   price: z.string().trim().max(40).default(""),
   unit: z.string().trim().max(40).default("услуга"),
-});
+}).refine(({ title, description }) => title.length >= 5 || description.length >= 5);
 
 type ListingDescriptionInput = z.infer<typeof listingDescriptionInput>;
 
@@ -31,7 +32,7 @@ export function listingDescriptionPrompt(input: ListingDescriptionInput) {
     "Return only the description, without a title, markdown, citations, or explanations.",
     "Write 2–4 concise sentences in " + languageNames[input.language] + ".",
     "Author-provided information:",
-    "Title: " + input.title,
+    "Title: " + (input.title || "not specified"),
     "Category: " + input.category,
     "City/service area: " + input.city,
     "Price: " + (/^\d+(?:[.,]\d+)?$/.test(input.price) ? input.price + " EUR" : input.price || "not specified"),

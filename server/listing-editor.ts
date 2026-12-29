@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import sharp from "sharp";
 import {
   maxListingPhotoBytes,
+  resolveListingTitle,
   type ListingEditorData,
   type ListingUpdate,
 } from "../shared/listing-edit.js";
@@ -120,6 +121,7 @@ export function createListingEditor(store: Store, uploadDir: string) {
   ) {
     const current = editable(id, actorId);
     enforceRevision(current, input.revision);
+    const title = resolveListingTitle(input.title, input.description);
     if (input.price === null && !current.imported && !input.negotiablePrice)
       throw new HttpError(400, "Укажите цену объявления.");
     const original = JSON.parse(current.photos) as string[];
@@ -157,7 +159,7 @@ export function createListingEditor(store: Store, uploadDir: string) {
         enforceRevision(latest, input.revision);
         store.run(
           "UPDATE listings SET title=?, description=?, category=?, city=?, price=?, negotiablePrice=?, unit=?, image=? WHERE id=?",
-          input.title, input.description, input.category, serviceCities[0] ?? input.city, input.price ?? 0, Number(input.negotiablePrice), input.unit, image, id,
+          title, input.description, input.category, serviceCities[0] ?? input.city, input.price ?? 0, Number(input.negotiablePrice), input.unit, image, id,
         );
         store.run("DELETE FROM listing_service_cities WHERE listingId=?", id);
         for (const serviceCity of serviceCities)
@@ -183,9 +185,9 @@ export function createListingEditor(store: Store, uploadDir: string) {
           );
         }
         if (actorId !== current.providerId) {
-          audit(store, actorId, "listing.edit", "listing", id, input.title, "Редактирование объявления",
+          audit(store, actorId, "listing.edit", "listing", id, title, "Редактирование объявления",
             { title: current.title, price: current.priceKnown ? current.price : null, photos: original.length },
-            { title: input.title, price: input.price, photos: photos.length },
+            { title, price: input.price, photos: photos.length },
           );
         }
       });

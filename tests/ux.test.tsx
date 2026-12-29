@@ -1258,13 +1258,37 @@ test("an arbiter can open the listings tab and publish from the header", async (
   fireEvent.click(header().getByRole("button", { name: "Добавить объявление" }));
   const form = within(screen.getByRole("dialog", { name: "Ваше предложение" }));
   const title = "Настольная лампа для чтения";
-  fireEvent.change(form.getByLabelText("Название предложения"), {
+  fireEvent.change(form.getByLabelText(/Название предложения/), {
     target: { value: title },
   });
   fireEvent.change(form.getByLabelText("Расскажите о своём предложении"), {
     target: {
       value: "Продаю настольную лампу, она исправна и готова к самовывозу.",
     },
+  });
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
+  fireEvent.change(form.getByLabelText("Стоимость от, €"), {
+    target: { value: "25" },
+  });
+  fireEvent.click(form.getByRole("button", { name: "Опубликовать предложение" }));
+  await screen.findByRole("heading", { level: 1, name: title });
+  const { listings } = (await agent.get("/api/dashboard").expect(200)).body;
+  assert.ok(listings.some((item: { title: string }) => item.title === title));
+});
+
+test("an arbiter can publish a listing without entering a title", async () => {
+  await agent.post("/api/auth/demo").send({ role: "arbiter" }).expect(200);
+  mount("/dashboard?tab=listings");
+  await screen.findByRole("region", { name: "Мои объявления" });
+  fireEvent.click(header().getByRole("button", { name: "Добавить объявление" }));
+  const form = within(screen.getByRole("dialog", { name: "Ваше предложение" }));
+  const title = "Продаю настольную лампу, она исправна и готова к самовывозу.";
+  const titleInput = form.getByLabelText(/Название предложения/) as HTMLInputElement;
+  assert.equal(titleInput.required, false);
+  assert.equal(titleInput.value, "");
+  fireEvent.change(form.getByLabelText("Расскажите о своём предложении"), {
+    target: { value: title },
   });
   fireEvent.click(form.getByRole("button", { name: "Продолжить" }));
   fireEvent.click(form.getByRole("button", { name: "Продолжить" }));

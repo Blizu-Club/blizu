@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImagePlus, Pencil, Star, Trash2 } from "lucide-react";
 import {
   maxListingPhotos,
+  maxListingTitleLength,
   type ListingEditorData,
   type ListingPhotoSelection,
   type ListingUpdate,
@@ -150,8 +151,9 @@ function ListingEditorForm({
     >
       <form className="form-stack" onSubmit={submit}>
         <fieldset className="listing-editor-fields form-stack" disabled={save.isPending}>
-          <Field label={tr("Название предложения")}>
-            <input name="title" defaultValue={data.title} maxLength={120} required />
+          <Field label={tr("Название предложения (необязательно)")}
+            hint={tr("Если оставить поле пустым, название сформируется из описания.")}>
+            <input name="title" defaultValue={data.title} maxLength={maxListingTitleLength} />
           </Field>
           <Field label={tr("Описание")}>
             <textarea name="description" defaultValue={data.description} rows={4} maxLength={5000} required />
