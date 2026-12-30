@@ -2,7 +2,16 @@
 
 Отдельного сервиса у бота нет: это часть API blizu. Telegram присылает сообщения на адрес сайта (webhook), API отвечает. Поэтому «развернуть бота» значит создать его в BotFather, задать три переменные и один раз подключить webhook.
 
-Сейчас на https://test.blizu.club работает [@RyadomMonBot](https://t.me/RyadomMonBot).
+У каждого контура свой бот:
+
+| | Тест | Продакшн |
+| --- | --- | --- |
+| Сайт | https://test.blizu.club | https://blizu.club |
+| Бот | [@RyadomMonBot](https://t.me/RyadomMonBot) | [@blizu_club_bot](https://t.me/blizu_club_bot) |
+| Стек в Portainer | `blizu-test` | `blizu-prod` |
+| Контейнер API | `blizu-test-api` | `blizu-prod-api` |
+
+Ниже примеры для теста. Для продакшна подставьте значения из правого столбца.
 
 Что делает бот:
 
@@ -10,12 +19,12 @@
 - пересылка новых сообщений Blizu в Telegram и ответы из Telegram;
 - команды `/chats` (список переписок), `/use_1` (выбрать переписку из списка), `/stop` (отключить выбор).
 
-**У бота может быть только один webhook.** Для каждого сервера нужен свой бот. Если подключить @RyadomMonBot к другому серверу, на test.blizu.club он перестанет отвечать.
+**У бота может быть только один webhook.** Поэтому одного бота нельзя подключить к двум сайтам. Если подключить @RyadomMonBot к другому адресу, на test.blizu.club он перестанет отвечать.
 
 ## Что нужно заранее
 
-- Сайт уже открывается по `https://` с действующим сертификатом.
-- Есть доступ к серверу и к файлу с переменными. На тестовом сервере это `/opt/blizu-test/.env.test`.
+- Контур уже развёрнут по [deploy.md](deploy.md), сайт открывается по `https://`.
+- Есть доступ к Portainer и к стеку контура.
 
 ## 1. Создать бота в BotFather
 
@@ -34,13 +43,13 @@
 
 ## 2. Задать переменные
 
-Секрет для webhook придумывать не нужно, создайте его командой:
+Секрет для webhook придумывать не нужно, создайте его командой на своём компьютере (в Windows подойдёт Git Bash):
 
 ```bash
 openssl rand -hex 32
 ```
 
-Впишите в файл с переменными, без кавычек и пробелов:
+В Portainer откройте **Stacks** → `blizu-test` → **Environment variables** и задайте три переменные, без кавычек и пробелов:
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=токен из BotFather
@@ -56,18 +65,9 @@ TELEGRAM_WEBHOOK_SECRET=секрет из команды выше
 
 Ещё проверьте `APP_ORIGIN`: это адрес сайта с `https://` и без `/` в конце. Из него бот собирает ссылку в кнопке входа.
 
-Эти переменные передаёт в API `docker-compose.yml`. В `docker-compose.portainer.yml` их нет: для Portainer добавьте их в `environment` сервиса `api`.
+## 3. Применить переменные
 
-## 3. Перезапустить API
-
-Переменные читаются только при запуске. На тестовом сервере они применятся при следующем деплое. Чтобы не ждать деплоя, перезапустите API на той же версии:
-
-```bash
-cd /opt/blizu-test
-IMAGE=$(docker inspect blizu-test-api-1 --format '{{.Config.Image}}')
-export BLIZU_VERSION=${IMAGE##*:} BLIZU_IMAGE_PREFIX=${IMAGE%-api:*}
-docker compose -p blizu-test --env-file .env.test up -d --no-deps --pull never api
-```
+Переменные читаются только при запуске. В том же стеке нажмите **Pull and redeploy** и дождитесь, пока контейнер API станет `healthy`. Вместе с переменными обновится и код: Portainer возьмёт последнюю версию из ветки контура. Данные останутся.
 
 Проверьте, что сайт видит бота:
 
@@ -81,30 +81,31 @@ curl -s https://test.blizu.club/api/auth/providers
 
 Делается один раз. Повторить нужно, если поменялись домен, секрет или токен. При запуске API сам webhook не подключает.
 
-Выполните на сервере в `bash`. Функция `tg` берёт токен из файла, поэтому он не попадает в историю команд:
+В Portainer откройте **Containers** → `blizu-test-api` → **Console**, выберите `/bin/sh` и нажмите **Connect**. Вставьте функцию `tg`. Она берёт токен из переменных контейнера, вводить его не нужно:
 
-```bash
-cd /opt/blizu-test
-val() { sed -n "s/^$1=//p" .env.test | tr -d '\r'; }
+```sh
 tg() {
-  local method=$1 p; shift
-  {
-    printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$(val TELEGRAM_BOT_TOKEN)" "$method"
-    for p in "$@"; do printf 'data-urlencode = "%s"\n' "${p//\"/\\\"}"; done
-  } | curl -sS -K -
-  echo
+  node -e '
+    const [method, ...params] = process.argv.slice(1);
+    const body = new URLSearchParams(params.map((p) => [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)]));
+    fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { method: "POST", body })
+      .then((res) => res.text())
+      .then(console.log, (e) => console.log("Нет связи с Telegram:", e.cause?.code ?? e.name));
+  ' "$@"
 }
 ```
 
+Функция работает, пока открыта консоль. Если подключились заново, вставьте её ещё раз.
+
 1. Убедитесь, что токен от нужного бота. В ответе будет его username:
 
-   ```bash
+   ```sh
    tg getMe
    ```
 
 2. Посмотрите, не подключён ли бот к другому серверу:
 
-   ```bash
+   ```sh
    tg getWebhookInfo
    ```
 
@@ -112,8 +113,8 @@ tg() {
 
 3. Подключите webhook:
 
-   ```bash
-   tg setWebhook "url=$(val APP_ORIGIN)/api/webhooks/telegram" "secret_token=$(val TELEGRAM_WEBHOOK_SECRET)" 'allowed_updates=["message"]'
+   ```sh
+   tg setWebhook "url=$APP_ORIGIN/api/webhooks/telegram" "secret_token=$TELEGRAM_WEBHOOK_SECRET" 'allowed_updates=["message"]'
    ```
 
    Ответ должен начинаться с `{"ok":true`.
@@ -121,10 +122,10 @@ tg() {
 ## 5. Проверить
 
 1. `tg getWebhookInfo`: в `url` адрес вашего сайта, нет `last_error_message`.
-2. Чужие запросы отклоняются, команда должна показать `401`:
+2. Чужие запросы отклоняются. Команда на своём компьютере должна показать `401`:
 
    ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://test.blizu.club/api/webhooks/telegram
+   curl -s -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' -d '{}' https://test.blizu.club/api/webhooks/telegram
    ```
 
 3. Вход: на сайте выберите «Войти через приложение Telegram», в боте нажмите «Начать». Бот пришлёт кнопку «Войти в Blizu» и код.
@@ -135,20 +136,21 @@ tg() {
 
 | Что видно | Причина и что делать |
 | --- | --- |
-| На сайте нет входа через Telegram | Не заданы токен или username, либо API не перезапущен (шаги 2 и 3) |
+| На сайте нет входа через Telegram | Не заданы токен или username, либо стек не развёрнут заново (шаги 2 и 3) |
 | Есть вход по номеру, но нет входа через приложение | Не задан `TELEGRAM_WEBHOOK_SECRET` |
 | При входе по номеру написано `Bot domain invalid` | В BotFather не указан домен: `/setdomain` |
-| Бот молчит, в `getWebhookInfo` ошибка `401 Unauthorized` | Секрет в Telegram и в API разный. Перезапустите API и повторите шаг 4 |
+| Бот молчит, в `getWebhookInfo` ошибка `401 Unauthorized` | Секрет в Telegram и в API разный. Повторите шаги 3 и 4 |
 | Бот молчит, а `url` пустой или чужой | Webhook не подключён или его забрал другой сервер. Повторите шаг 4 |
 | Бот молчит в ответ на обычное сообщение или `/start` без ссылки | Так и задумано, если Telegram не подключён к аккаунту. Подключите его в профиле |
+| `tg` пишет «Нет связи с Telegram» или бот отвечает через раз | Сервер плохо соединяется с `api.telegram.org`. Повторите команду несколько раз. Если ошибка остаётся, проверьте соединение сервера с Telegram |
 | `tg` отвечает `Unauthorized` или `Not Found` | Неверный токен |
 
 Каждая команда и отправка видны в логах сайта: [logs.md](logs.md).
 
 ## Если токен попал в чужие руки
 
-В BotFather отправьте `/revoke` и выберите бота, старый токен сразу перестанет работать. Впишите новый токен, создайте новый секрет и повторите шаги 3–5.
+В BotFather отправьте `/revoke` и выберите бота, старый токен сразу перестанет работать. Впишите в стек новый токен и новый секрет и повторите шаги 3–5.
 
 ## Отключить бота
 
-Выполните `tg deleteWebhook`, затем очистите три переменные и перезапустите API. Аккаунты и переписки останутся.
+В консоли контейнера выполните `tg deleteWebhook`, затем очистите три переменные в стеке и нажмите **Pull and redeploy**. Аккаунты и переписки останутся.
