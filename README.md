@@ -63,96 +63,26 @@ DATA_DIR=./data-clean
 
 Scrollbar оформлен в тёплой палитре с петрольным ползунком. Для выпадающих списков используется CSS `base-select`: в поддерживающих браузерах (Chrome/Edge) стилизованы само меню, варианты, отметка выбора и открытие; в остальных сохраняется системное меню со стилизованным закрытым полем. Управление клавиатурой, формы и мобильный выбор остаются нативными. Включены варианты reduced motion и forced colors.
 
-## Docker + Nginx Proxy Manager
+## Развёртывание
 
-Схема: **Интернет → NPM (HTTPS) → blizu-web:8080 → api:3001 → SQLite volume**. Порты API и БД не публикуются. Только веб-контейнер присоединяется к внешней сети NPM; у API отдельная внутренняя сеть.
+Схема: **Интернет → NPMplus (HTTPS) → web:8080 → api:3001 → SQLite в томе**. Порты наружу не публикуются, к общей сети `proxy` подключён только контейнер `web`.
 
-1. Создайте сети для Nginx Proxy Manager и Ollama, если их ещё нет.
-
-   ```bash
-   docker network create proxy
-   docker network create blizu_llm
-   ```
-
-2. Подключите контейнер NPM к этой сети **в его постоянном Compose/стеке**. Не заменяйте существующие сети базы данных NPM; добавьте сеть:
-
-   ```yaml
-   services:
-     app: # имя вашего сервиса NPM
-       networks:
-         - default
-         - proxy
-   networks:
-     proxy:
-       external: true
-       name: proxy
-   ```
-
-3. Скопируйте `.env.example` в `.env`. Задайте реальный `APP_ORIGIN` (например `https://blizu.your-domain.me`, **без завершающего слеша**), уникальный пароль арбитра не короче 12 символов и его email. `PROXY_NETWORK` должен совпадать с сетью NPM. Для реального запуска оставьте `ENABLE_DEMO=false`.
-
-4. Соберите и запустите:
-
-   ```bash
-   docker compose up -d --build
-   docker compose ps
-   ```
-
-5. В NPM создайте **Proxy Host**:
-
-   | Поле             | Значение                              |
-   | ---------------- | ------------------------------------- |
-   | Domain Names     | ваш домен из APP_ORIGIN               |
-   | Scheme           | `http`                                |
-   | Forward Hostname | `blizu-web`                           |
-   | Forward Port     | `8080`                                |
-   | SSL              | Request a new certificate + Force SSL |
-   | Advanced         | `client_max_body_size 6m;`            |
-
-   Домен должен указывать на сервер. Веб-контейнер уже маршрутизирует `/api`, отдельный API-домен не требуется. Не включайте Proxy Cache для API. Веб-сокеты этому MVP не нужны.
-
-Параметры общей сети соответствуют [официальной документации Nginx Proxy Manager](https://nginxproxymanager.com/advanced-config/#best-practice-use-a-docker-network).
-
-## Portainer
-
-Файл **`docker-compose.portainer.yml`** предназначен для **Docker Standalone → Stacks → Web editor**. Он использует готовые образы: Web editor не передаёт локальный build context. Docker Swarm в этом варианте не поддерживается: SQLite использует один постоянный том и один экземпляр API.
-
-### Portainer на том же Docker-хосте
-
-В папке исходников на сервере:
-
-```bash
-docker compose build
-```
-
-В Portainer создайте стек `blizu`, вставьте содержимое `docker-compose.portainer.yml` и задайте переменные из `.env.example` в **Environment variables**. Отключите принудительное скачивание образов (Re-pull image), если используете локально собранные `blizu-api:latest` и `blizu-web:latest`. Deploy the stack.
-
-### Portainer на другом сервере
-
-Соберите образы для архитектуры сервера и отправьте в свой registry, например:
-
-```bash
-docker build --target api -t ghcr.io/YOUR_ORG/blizu-api:1.0.0 .
-docker build --target web -t ghcr.io/YOUR_ORG/blizu-web:1.0.0 .
-docker push ghcr.io/YOUR_ORG/blizu-api:1.0.0
-docker push ghcr.io/YOUR_ORG/blizu-web:1.0.0
-```
-
-В стеке задайте `BLIZU_IMAGE_PREFIX=ghcr.io/YOUR_ORG/blizu` и `BLIZU_VERSION=1.0.0`. Для приватного registry предварительно подключите его в Portainer. Образы необходимо собирать для целевой архитектуры, при необходимости через `docker buildx --platform`.
+Тестовый и продакшн-контуры запускаются в Portainer из этого репозитория: [инструкция](docs/deploy.md).
 
 Первый запуск создаёт аккаунт арбитра из `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Изменение этих переменных **не меняет пароль существующего аккаунта**. Обычная регистрация не позволяет получить роль арбитра. Секреты передаются окружением, в клиентскую сборку не попадают.
 
 ## Данные и резервные копии
 
-Именованный том **`blizu_data`** содержит `blizu.sqlite`, WAL/SHM и `uploads/`. Он сохраняется при пересоздании контейнеров. Не удаляйте его при обновлении.
+Том контура (**`blizu_club_test_data`** или **`blizu_club_prod_data`**) содержит `blizu.sqlite`, WAL/SHM и `uploads/`. Он сохраняется при пересоздании контейнеров. Не удаляйте его при обновлении.
 
-Для консистентной резервной копии всей базы и фото временно остановите API и архивируйте том. Пример на Linux-сервере с Docker Compose:
+Для консистентной резервной копии всей базы и фото временно остановите API и архивируйте том. Пример для тестового контура:
 
 ```bash
 mkdir -p backups
-docker compose stop api
-docker run --rm -v blizu_data:/data:ro -v "$PWD/backups:/backup" alpine \
+docker stop blizu-test-api
+docker run --rm -v blizu_club_test_data:/data:ro -v "$PWD/backups:/backup" alpine \
   tar czf /backup/blizu-backup.tar.gz -C /data .
-docker compose start api
+docker start blizu-test-api
 ```
 
 В Portainer можно остановить сервис API через интерфейс и архивировать тот же том. Во время копирования API должен быть остановлен; одиночное копирование `.sqlite` работающего сервиса не учитывает WAL. Для восстановления: остановите API, распакуйте архив в этот том и сохраните владельца UID 1000, затем запустите API. Перед восстановлением сохраните текущий том.
@@ -165,8 +95,6 @@ docker compose start api
 npm run build
 npm test
 ```
-
-Те же проверки обязательны для выкладки на https://test.blizu.club. После каждого изменения ветки `Test` GitHub Actions (`.github/workflows/deploy-test.yml`) сначала запускает `ci.yml` и только при успехе обновляет сайт. Если сборка или тесты упали, на сайте остаётся прежняя версия.
 
 Интеграционные тесты используют отдельную временную базу и проверяют регистрацию/роли, приватность, выбор отклика, статусы, переписку, фото спора, решения арбитра и автоматический инцидент. `GET /api/health` проверяет доступность базы; Docker healthcheck использует его.
 
@@ -185,8 +113,7 @@ server/db.ts             Схема SQLite и демо-данные
 server/app.test.ts       Сквозные интеграционные тесты
 deploy/nginx.conf        SPA + reverse proxy /api
 Dockerfile               Multi-stage targets api / web
-docker-compose.yml       Сборка и запуск на Docker-хосте
-docker-compose.portainer.yml  Стек из готовых образов
+docker-compose.yml       Стек для Portainer: сборка и запуск контура
 docs/requirements.md     Принятые требования и решения по MVP
 ```
 

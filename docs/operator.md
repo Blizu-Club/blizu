@@ -30,14 +30,14 @@ OPERATOR_PASSWORD=
 
 Если email принадлежит существующему аккаунту без разрешения, startup не повышает его привилегии и сообщает об ошибке. Для такого аккаунта используется явная команда выдачи доступа ниже.
 
-После первого создания можно очистить **обе** переменные bootstrap и перезапустить стек: аккаунт и разрешение сохраняются в томе `blizu_data`. Это также позволит позже отзывать доступ без конфликта с сохранённой настройкой первоначального создания.
+После первого создания можно очистить **обе** переменные bootstrap и перезапустить стек: аккаунт и разрешение сохраняются в томе с данными. Это также позволит позже отзывать доступ без конфликта с сохранённой настройкой первоначального создания.
 
 ## Выдать доступ существующему аккаунту
 
 На Docker-хосте, из каталога проекта:
 
 ```bash
-docker compose exec -e OPERATOR_EMAIL=existing@example.com api node dist-server/server/operator-account.js grant
+docker exec -e OPERATOR_EMAIL=existing@example.com blizu-test-api node dist-server/server/operator-account.js grant
 ```
 
 В Portainer тот же `node dist-server/server/operator-account.js grant` можно выполнить в консоли контейнера API, предварительно задав `OPERATOR_EMAIL` нужного существующего аккаунта. Для grant пароль не требуется; действие доступно только владельцу серверного окружения. Заблокированному аккаунту разрешение не выдаётся: сначала снимите блокировку.
@@ -45,7 +45,7 @@ docker compose exec -e OPERATOR_EMAIL=existing@example.com api node dist-server/
 Отзыв доступа:
 
 ```bash
-docker compose exec -e OPERATOR_EMAIL=existing@example.com api node dist-server/server/operator-account.js revoke
+docker exec -e OPERATOR_EMAIL=existing@example.com blizu-test-api node dist-server/server/operator-account.js revoke
 ```
 
 Обе команды завершают действующие сессии. После выдачи доступа сотрудник входит заново. Через панель нельзя выдавать или отзывать разрешения операторов, менять бизнес-роль или блокировать операторские аккаунты. Серверная команда revoke может отозвать и последнее разрешение; для восстановления используется grant на сервере.

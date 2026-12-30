@@ -1,9 +1,16 @@
-name: blizu
+# Один файл на два контура. Каждый контур — отдельный стек в Portainer со своей веткой и CONTOUR:
+# test (ветка test) и prod (ветка main). От CONTOUR зависят имена контейнеров и том с данными,
+# поэтому контуры на одном сервере не пересекаются. Как запустить: docs/deploy.md.
+name: blizu-${CONTOUR:?Set CONTOUR to test or prod}
 
 services:
   api:
-    image: ${BLIZU_IMAGE_PREFIX:-ghcr.io/6er6avi-spec/blizu}-api:${BLIZU_VERSION:?Set immutable image version}
-    pull_policy: always
+    build:
+      context: .
+      target: api
+    image: blizu-${CONTOUR}-api
+    container_name: blizu-${CONTOUR}-api
+    pull_policy: build    # при повторном деплое собираем заново, а не берём прошлый образ
     restart: unless-stopped
     init: true
     environment:
@@ -41,8 +48,10 @@ services:
     volumes:
       - blizu_data:/app/data
     networks:
-      - app
-      - inference
+      app:
+        aliases:
+          - blizu-api       # по этому имени к API обращается nginx из контейнера web
+      outside:
     read_only: true
     tmpfs:
       - /tmp
@@ -57,8 +66,12 @@ services:
         max-file: "3"
 
   web:
-    image: ${BLIZU_IMAGE_PREFIX:-ghcr.io/6er6avi-spec/blizu}-web:${BLIZU_VERSION:?Set immutable image version}
-    pull_policy: always
+    build:
+      context: .
+      target: web
+    image: blizu-${CONTOUR}-web
+    container_name: blizu-${CONTOUR}-web    # это имя и порт 8080 указываем в NPMplus
+    pull_policy: build
     restart: unless-stopped
     depends_on:
       api:
@@ -66,8 +79,6 @@ services:
     networks:
       app:
       proxy:
-        aliases:
-          - blizu-test-web
     expose:
       - "8080"
     cap_drop:
@@ -82,8 +93,8 @@ services:
 
 volumes:
   blizu_data:
-    # Isolated test data; never attach the existing production volume.
-    name: blizu_test_data
+    # У каждого контура свои данные.
+    name: blizu_club_${CONTOUR}_data
 
 networks:
   app:
@@ -91,6 +102,5 @@ networks:
   proxy:
     external: true
     name: ${PROXY_NETWORK:-proxy}
-  inference:
-    # Managed by Compose; no pre-created LLM network is required.
-    name: blizu_inference
+  # Выход в интернет для API: Telegram, Google, почта. Из сети proxy API не виден.
+  outside:
