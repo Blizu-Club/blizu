@@ -88,7 +88,7 @@ Enter отправляет сообщение, а Ctrl+Enter добавляет 
    node -e 'fetch("http://blizu-ollama:11434/api/tags").then(async r => { if (!r.ok) throw Error(String(r.status)); console.log((await r.json()).models.map(m => m.name)) }).catch(e => { console.error(e); process.exitCode = 1 })'
    ```
 
-5. После деплоя новой версии задайте значения в **Stacks → blizu → Environment variables**. При локальной разработке с Ollama на том же ПК используйте `LLM_BASE_URL=http://127.0.0.1:11434` в `.env`. [Настройки API](../server/index.ts) · [Compose для Portainer](../docker-compose.portainer.yml)
+5. После деплоя новой версии задайте значения в **Stacks → blizu → Environment variables**. При локальной разработке с Ollama на том же ПК используйте `LLM_BASE_URL=http://127.0.0.1:11434` в `.env`. [Настройки API](../server/index.ts)
 
    ```dotenv
    LLM_ENABLED=false
