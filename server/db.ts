@@ -5,9 +5,10 @@ import { randomUUID, randomBytes, scryptSync } from "node:crypto";
 import { createCatalogMatcher } from "./catalog-keywords.js";
 import { migrateUnifiedConversations } from "./conversation-migration.js";
 import { initializePm104 } from "./pm104-response-timeout.js";
+import { createPlacementTable } from "./placements.js";
 import { describeError, LogStore, toRecord, type LogInput, type LogRecord } from "./logs.js";
 
-export type NotificationEventType = "request_match" | "executor_selected" | "executor_not_selected" | "deal_status";
+export type NotificationEventType = "request_match" | "executor_selected" | "executor_not_selected" | "deal_status" | "placement";
 
 export class Store {
   db: DatabaseSync;
@@ -225,6 +226,7 @@ export class Store {
       this.db.exec("ALTER TABLE user_notification_preferences ADD COLUMN emailUpdates INTEGER NOT NULL DEFAULT 1 CHECK(emailUpdates IN (0,1))");
     migrateUnifiedConversations(this.db);
     initializePm104(this);
+    createPlacementTable(this);
   }
   all<T>(sql: string, ...params: SQLInputValue[]): T[] {
     return this.db.prepare(sql).all(...params) as T[];

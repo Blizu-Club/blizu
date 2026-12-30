@@ -87,6 +87,19 @@ export function confirmTelegramLogin(store: Store, startToken: string, identity:
   return { linkToken, code, userId: request?.userId ?? null };
 }
 
+// A login confirmed by other means (PM-105): the person already pressed Start on a personal link.
+// No browser started it, so only the button works, and the site asks before signing in.
+export function issueTelegramLogin(store: Store, identity: TelegramIdentity) {
+  const linkToken = randomBytes(32).toString("base64url");
+  const unused = () => hash(randomBytes(32).toString("base64url"));
+  store.run(
+    `INSERT INTO telegram_login_requests (startHash,browserHash,telegramUserId,name,username,linkHash,codeHash,expiresAt,createdAt)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+    unused(), unused(), identity.id, identity.name, identity.username, hash(linkToken), unused(), inMinutes(CONFIRMED_MINUTES), now(),
+  );
+  return linkToken;
+}
+
 export function telegramLoginMessage(
   appOrigin: string,
   chatId: string,

@@ -47,6 +47,28 @@ export type OperatorAudit = {
   after: Record<string, unknown>;
   createdAt: string;
 };
+/** Профиль, который оператор создал за человека (PM-105). */
+export type Placement = {
+  id: string;
+  name: string;
+  username: string;
+  city: string;
+  createdAt: string;
+  linkExpiresAt: string | null;
+  /** Когда человек вошёл сам. До этого профилем управляет оператор. */
+  claimedAt: string | null;
+  /** Почему последняя попытка открыть ссылку не удалась. */
+  problem: "other_name" | "has_account" | null;
+  problemUsername: string;
+  replies: number;
+  listings: { id: string; title: string; withdrawn: boolean; visible: boolean }[];
+};
+export type PlacementConversation = {
+  id: string;
+  customerName: string;
+  listingTitle: string;
+  messages: { id: string; text: string; createdAt: string }[];
+};
 export type OperatorSummary = {
   users: number;
   blockedUsers: number;
@@ -73,6 +95,12 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "report.dismissed": "Жалоба отклонена",
   "appeal.resolved": "Апелляция рассмотрена",
   "appeal.dismissed": "Апелляция отклонена",
+  "placement.create": "Создан профиль за человека",
+  "placement.publish": "Опубликовано объявление за человека",
+  "placement.link": "Создана личная ссылка для входа",
+  "placement.withdraw": "Объявление снято по просьбе человека",
+  "placement.return": "Объявление возвращено на витрину",
+  "placement.delete": "Профиль удалён по просьбе человека",
   "operator.provision": "Создан доступ оператора",
   "operator.grant": "Выдан доступ оператора",
   "operator.revoke": "Отозван доступ оператора",
