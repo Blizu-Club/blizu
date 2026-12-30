@@ -5,7 +5,7 @@ PM-42 adds optional passwordless and provider-based sign-in while retaining emai
 ## Providers and server configuration
 
 - **Email one-time code:** configure `RESEND_API_KEY`, a verified `EMAIL_FROM` sender and a long random `AUTH_CODE_PEPPER`. Codes are six digits, expire after 10 minutes, are HMAC-hashed at rest, allow at most five verification attempts and have a one-minute resend cooldown. The email flow is disabled when these values are absent.
-- **Telegram:** configure `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME` from BotFather. The token is server-only. The Login Widget payload is checked using Telegram's official HMAC procedure and a one-day freshness window.
+- **Telegram:** configure `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME` from BotFather. The token is server-only. The Login Widget payload is checked using Telegram's official HMAC procedure and a one-day freshness window. Login through the Telegram app also needs `TELEGRAM_WEBHOOK_SECRET` and a connected webhook, see [telegram-bot.md](telegram-bot.md).
 - **Google:** configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and the exact `GOOGLE_REDIRECT_URI` registered in Google Cloud Console. The flow uses OpenID Connect Authorization Code with PKCE, state and nonce; the ID token signature and claims are verified against Google's published signing keys.
 
 Provider secrets must be set only in the Test/Production environment configuration. Never commit them to Git or expose them to the browser.

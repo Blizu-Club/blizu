@@ -29,6 +29,7 @@
 | `PROXY_NETWORK` | `proxy` | Если общая Docker-сеть с NPM называется иначе. Она должна существовать, и контейнер NPM должен быть подключён к ней. |
 | `TELEGRAM_BOT_TOKEN` | empty | Server-only BotFather token; enables Telegram Login Widget verification when username is also set. |
 | `TELEGRAM_BOT_USERNAME` | empty | Telegram bot username without the `@` prefix. |
+| `TELEGRAM_WEBHOOK_SECRET` | empty | Server-only secret that proves a webhook request came from Telegram. Without it the bot does not answer. Setup: [telegram-bot.md](telegram-bot.md). |
 | `GOOGLE_CLIENT_ID` | empty | Google OAuth 2.0 web client ID. |
 | `GOOGLE_CLIENT_SECRET` | empty | Server-only Google OAuth client secret. |
 | `GOOGLE_REDIRECT_URI` | empty | Exact registered callback URL; defaults to `APP_ORIGIN/api/auth/google/callback`. |
