@@ -34,7 +34,7 @@ const translated = `
 Ссылку открыли с @{0}. Если человек сменил имя, создайте новую ссылку.|The link was opened from @{0}. If the person changed their username, create a new link.|Link je otvoren sa @{0}. Ako je osoba promijenila ime, napravite novi link.
 Ссылку открыли из Telegram без имени пользователя.|The link was opened from a Telegram account without a username.|Link je otvoren sa Telegram naloga bez korisničkog imena.
 Отправьте эту ссылку человеку|Send this link to the person|Pošaljite ovaj link osobi
-Действует до {0}. Скопируйте сейчас: второй раз она не показывается.|Valid until {0}. Copy it now, it is shown only once.|Važi do {0}. Kopirajte ga sada, prikazuje se samo jednom.
+Скопируйте сейчас: второй раз она не показывается. Действует до {0}|Copy it now, it is shown only once. Valid until {0}|Kopirajte ga sada, prikazuje se samo jednom. Važi do {0}
 Ссылка скопирована|Link copied|Link je kopiran
 Скопировать ссылку|Copy link|Kopiraj link
 Если человек сменил имя, исправьте его здесь.|If the person changed their username, correct it here.|Ako je osoba promijenila ime, ispravite ga ovdje.

@@ -232,7 +232,7 @@ function LinkModal({ placement, onClose }: { placement: Placement; onClose: () =
         <div className="form-stack">
           <Field
             label={tr("Отправьте эту ссылку человеку")}
-            hint={tr("Действует до {0}. Скопируйте сейчас: второй раз она не показывается.", date(link.expiresAt, "short"))}
+            hint={tr("Скопируйте сейчас: второй раз она не показывается. Действует до {0}", date(link.expiresAt, "short"))}
           >
             <input readOnly value={link.url} onFocus={(event) => event.target.select()} />
           </Field>
