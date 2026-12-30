@@ -86,6 +86,18 @@ test("listing description route uses fast effort and returns the generated draft
     assert.equal(sentBody?.effort, "fast");
     assert.deepEqual(sentBody?.tools, []);
     assert.match(String((sentBody as { input?: unknown })?.input), /Ремонт кондиционеров/);
+
+    await request(app)
+      .post("/api/listings/ai-description")
+      .send({
+        language: "ru",
+        description: "Могу приготовить домашние пельмени на заказ.",
+        category: "food",
+        city: "Бар",
+      })
+      .expect(200);
+    assert.match(String(sentBody?.input), /Title: not specified/);
+    assert.match(String(sentBody?.input), /Могу приготовить домашние пельмени на заказ/);
   } finally {
     globalThis.fetch = originalFetch;
   }

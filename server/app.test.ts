@@ -118,7 +118,6 @@ test("providers can upload multiple photos when creating a listing", async () =>
     const created = await agent
       .post("/api/listings")
       .field("data", JSON.stringify({
-        title: "Photo upload test listing",
         description: "A sufficiently detailed description for the uploaded photo test.",
         category: "repair",
         city: "Будва",
@@ -132,12 +131,57 @@ test("providers can upload multiple photos when creating a listing", async () =>
     const editor = await agent
       .get(`/api/listings/${created.body.id}/edit`)
       .expect(200);
+    assert.equal(editor.body.title, "A sufficiently detailed description for the uploaded photo test.");
     assert.equal(editor.body.photos.length, 2);
     for (const photoUrl of editor.body.photos) {
       const file = String(photoUrl).split("/").at(-1);
       assert.match(file, /^edit-[a-f0-9]{32}\.webp$/);
       await agent.get(`/api/listing-images/${created.body.id}/${file}`).expect(200);
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("listings can be published and edited without a title", async () => {
+  const f = fixture();
+  try {
+    const author = await login(f.app, "provider");
+    const guest = request(f.app);
+    const offer = {
+      description: "Homemade dumplings with meat and vegetables, available for pickup.",
+      category: "food",
+      city: "Будва",
+      price: 12,
+      unit: "кг",
+    };
+
+    const created = await author.post("/api/listings").send(offer).expect(201);
+    const path = `/api/listings/${created.body.id}`;
+    const initial = (await guest.get(path).expect(200)).body.item;
+    assert.equal(initial.title, offer.description);
+
+    const longDescription = "Homemade food available for pickup. ".repeat(12).trim();
+    const blank = await author.post("/api/listings").send({
+      ...offer, title: "  ", description: longDescription,
+    }).expect(201);
+    const generated = (await guest.get(`/api/listings/${blank.body.id}`).expect(200)).body.item.title;
+    assert.ok(generated.length <= 120);
+    assert.ok(generated.endsWith("…"));
+    assert.ok(longDescription.startsWith(generated.slice(0, -1)));
+
+    const explicit = await author.post("/api/listings").send({
+      ...offer, title: "Homemade dumplings",
+    }).expect(201);
+    assert.equal((await guest.get(`/api/listings/${explicit.body.id}`).expect(200)).body.item.title, "Homemade dumplings");
+    await author.post("/api/listings").send({ ...offer, title: "abc" }).expect(400);
+
+    const { id, imported, ...fields } = (await author.get(`${path}/edit`).expect(200)).body;
+    const editedDescription = "Fresh homemade pancakes with cottage cheese.";
+    await author.patch(path).send({ ...fields, title: "", description: editedDescription }).expect(200);
+    const updated = (await guest.get(path).expect(200)).body.item;
+    assert.equal(updated.title, editedDescription);
+    assert.equal(updated.description, editedDescription);
   } finally {
     f.cleanup();
   }

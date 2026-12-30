@@ -208,6 +208,9 @@ const translated = `
 Предложение|Listing|Oglas
 Черновик сохранён в этой вкладке|Draft saved in this tab|Nacrt je sačuvan u ovoj kartici
 Название предложения|Listing title|Naslov oglasa
+Название предложения (необязательно)|Listing title (optional)|Naslov oglasa (opciono)
+Если оставить поле пустым, название сформируется из описания.|If left blank, the title will be generated from the description.|Ako polje ostavite prazno, naslov će biti formiran iz opisa.
+Сначала укажите название или описание предложения.|Enter a listing title or description first.|Prvo unesite naslov ili opis oglasa.
 Коротко о задаче|Request title|Naslov zahtjeva
 Например, доставить кофемашину из Европы|For example, deliver an espresso machine from Europe|Na primjer, dostaviti aparat za kafu iz Evrope
 Например, починить кондиционер в Шушани|For example, fix an air conditioner in Šušanj|Na primjer, popraviti klimu u Šušnju

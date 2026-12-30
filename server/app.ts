@@ -46,7 +46,7 @@ import {
 import { registerOperatorRoutes } from "./operator.js";
 import { attachListingSources } from "./listing-sources.js";
 import { createListingEditor, isListingImageFile } from "./listing-editor.js";
-import { maxListingPhotoBytes, maxListingPhotos } from "../shared/listing-edit.js";
+import { maxListingPhotoBytes, maxListingPhotos, maxListingTitleLength, resolveListingTitle } from "../shared/listing-edit.js";
 import { createListingPreviews } from "./listing-previews.js";
 import { registerListingDealRoutes } from "./listing-deals.js";
 import { registerConversationRoutes } from "./listing-conversations.js";
@@ -130,7 +130,7 @@ const viberNumber = z
       ),
   );
 const listingFields = z.object({
-  title: text(5, 120),
+  title: text(0, maxListingTitleLength).refine((value) => !value || value.length >= 5).default(""),
   description: text(20, 5000),
   category,
   city: listingCity,
@@ -141,7 +141,7 @@ const listingFields = z.object({
   viber: viberNumber.default(""),
 });
 const listingUpdate = listingFields.extend({
-  title: text(1, 120),
+  title: text(0, maxListingTitleLength).default(""),
   description: text(1, 5000),
   price: listingPrice.nullable(),
   negotiablePrice: z.boolean().default(false),
@@ -1592,6 +1592,7 @@ export function createApp(options: AppOptions = {}) {
           message: "Укажите цену или выберите «По договорённости», «Бесплатно» или «Обмен».",
         })
         .parse(body);
+      const title = resolveListingTitle(input.title, input.description);
       const id = randomUUID();
       const files = (req.files as Express.Multer.File[] | undefined) ?? [];
       if (files.reduce((total, file) => total + file.size, 0) > maxListingPhotoBytes)
@@ -1601,7 +1602,7 @@ export function createApp(options: AppOptions = {}) {
           "INSERT INTO listings (id,providerId,title,description,category,city,price,negotiablePrice,exchange,unit,image,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
           id,
           req.user!.id,
-          input.title,
+          title,
           input.description,
           input.category,
           expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city])[0] ?? input.city,
@@ -1630,6 +1631,7 @@ export function createApp(options: AppOptions = {}) {
             req.user!.id,
             {
               ...input,
+              title,
               revision: 0,
               photos: files.map((_, upload) => ({ upload })),
             },
