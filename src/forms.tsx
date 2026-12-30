@@ -14,7 +14,7 @@ import {
   UserRound,
   Wrench,
 } from "lucide-react";
-import { CATEGORIES, CITIES, type Listing } from "../shared/types";
+import { CATEGORIES, CITIES, DEFAULT_CITY, type Listing } from "../shared/types";
 import { api, json, useAuth, useI18n, useToast } from "./lib";
 import { Field, FormError, Modal } from "./components/ui";
 import { AuthProviders } from "./components/AuthProviders";
@@ -320,7 +320,7 @@ export function AuthModal({
             </Field>
             <div className="form-row">
               <Field label={tr("Ваш город")}>
-                <select name="city" defaultValue="Будва">
+                <select name="city" defaultValue={DEFAULT_CITY}>
                   {CITIES.map((c) => (
                     <option key={c} value={c}>
                       {cityName(c, language)}
@@ -635,7 +635,7 @@ export function CreateModal({
               title: preset?.title ?? "",
               description: preset?.description ?? "",
               category: preset?.category ?? selectedCategory,
-              city: preset?.city ?? user?.city ?? "Будва",
+              city: preset?.city ?? user?.city ?? DEFAULT_CITY,
               price: String(preset?.price ?? ""),
               unit: preset?.unit ?? "услуга",
               telegram: "",
@@ -1003,7 +1003,7 @@ export function CreateModal({
             </Field>
           )}
           <ServiceAreaPicker
-            defaultCities={savedServiceCities(draft.serviceCities, draft.city ?? preset?.city ?? user?.city ?? "Будва")}
+            defaultCities={savedServiceCities(draft.serviceCities, draft.city ?? preset?.city ?? user?.city ?? DEFAULT_CITY)}
             defaultType={(draft.serviceAreaType as ServiceAreaType) ?? "selected"}
             allowOnline={kind === "listing"}
           />
