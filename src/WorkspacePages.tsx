@@ -342,11 +342,13 @@ export function DashboardPage({
   const toast = useToast();
   const resumeListing = useMutation({
     mutationFn: (listingId: string) =>
-      api("/listings/" + listingId + "/resume", { method: "POST", body: json({}) }),
-    onSuccess: () => {
+      api<{ withdrawn: boolean }>("/listings/" + listingId + "/resume", { method: "POST", body: json({}) }),
+    onSuccess: ({ withdrawn }) => {
       queryClient.invalidateQueries({ queryKey: ["dashboard", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["listings"] });
-      toast(tr("Объявление снова на витрине. Можно принимать новые заказы."));
+      toast(withdrawn
+        ? tr("Пауза снята. Объявление вы сняли сами, поэтому на витрине его нет.")
+        : tr("Объявление снова на витрине. Можно принимать новые заказы."));
     },
     onError: (error: Error) => toast(tr(error.message)),
   });

@@ -128,6 +128,7 @@ export type Listing = {
   responseSuspended?: boolean;
   moderationReason?: string;
   ownerBlocked?: boolean;
+  withdrawn?: boolean;
   photos?: string[];
   source?: ListingSource;
   publicContact?: { telegram: string; viber: string };

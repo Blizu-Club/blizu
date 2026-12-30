@@ -2172,3 +2172,116 @@ test("conversation email notifications batch messages and require a verified rea
     f.cleanup();
   }
 });
+
+test("an author takes a listing off display and puts it back, keeping its conversation", async () => {
+  const f = fixture();
+  try {
+    const author = request.agent(f.app), customer = request.agent(f.app);
+    await author.post("/api/auth/demo").send({ role: "provider" }).expect(200);
+    await customer.post("/api/auth/demo").send({ role: "customer" }).expect(200);
+    const publish = async (title: string) => (await author.post("/api/listings").send({
+      title, description: "Подробное описание объявления для проверки снятия.",
+      category: "repair", city: "Будва", price: 25, unit: "услуга", image: "repair",
+    }).expect(201)).body.id as string;
+    const first = await publish("Снимаемое объявление"), second = await publish("Остающееся объявление");
+    const providerId = (await author.get("/api/auth/me")).body.user.id;
+    await customer.put(`/api/favorites/${first}`).send({ saved: true }).expect(200);
+    const thread = (await customer.post(`/api/listings/${first}/conversations`)
+      .send({ text: "Здравствуйте, ещё актуально?" }).expect(201)).body.id;
+    const shown = async () => {
+      const ids = async (path: string) => (await customer.get(path).expect(200)).body.items.map((item: { id: string }) => item.id);
+      return {
+        catalog: (await ids("/api/listings?limit=100")).includes(first),
+        search: (await ids(`/api/listings?q=${encodeURIComponent("Снимаемое")}`)).includes(first),
+        profile: (await ids(`/api/providers/${providerId}`)).includes(first),
+        favorites: (await ids("/api/favorites")).includes(first),
+      };
+    };
+    const everywhere = { catalog: true, search: true, profile: true, favorites: true };
+    const nowhere = { catalog: false, search: false, profile: false, favorites: false };
+    const withdraw = (agent: typeof author, withdrawn: unknown) =>
+      agent.put(`/api/listings/${first}/withdrawn`).send({ withdrawn });
+    assert.deepEqual(await shown(), everywhere);
+
+    await withdraw(request.agent(f.app), true).expect(401);
+    await withdraw(customer, true).expect(403);
+    await withdraw(author, "yes").expect(400);
+    assert.deepEqual(await shown(), everywhere);
+
+    assert.deepEqual((await withdraw(author, true).expect(200)).body, { withdrawn: true, visible: false });
+    await withdraw(author, true).expect(200);
+    assert.deepEqual(await shown(), nowhere);
+    await customer.get(`/api/listings/${first}`).expect(404);
+    await customer.get(`/api/listings/${second}`).expect(200);
+    await withdraw(customer, false).expect(403);
+    assert.equal((await author.get(`/api/listings/${first}`).expect(200)).body.item.withdrawn, true);
+    assert.equal((await author.get("/api/dashboard").expect(200)).body.listings
+      .find((item: { id: string }) => item.id === first).withdrawn, true);
+    await customer.post(`/api/conversations/${thread}/messages`).send({ text: "Пишу после снятия" }).expect(201);
+    await author.post(`/api/conversations/${thread}/messages`).send({ text: "Отвечаю после снятия" }).expect(201);
+    assert.equal((await author.get(`/api/conversations/${thread}`).expect(200)).body.messages.length, 3);
+
+    assert.deepEqual((await withdraw(author, false).expect(200)).body, { withdrawn: false, visible: true });
+    assert.deepEqual(await shown(), everywhere);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("lifting a missed-reply pause leaves a listing the author took off display hidden", async () => {
+  const f = fixture();
+  try {
+    const login = async (role: string) => {
+      const agent = request.agent(f.app);
+      await agent.post("/api/auth/demo").send({ role }).expect(200);
+      return agent;
+    };
+    const [author, customer] = [await login("provider"), await login("customer")];
+    const providerId = (await author.get("/api/auth/me")).body.user.id;
+    const { id: thread } = (await customer.post("/api/listings/l-repair/conversations").send({ text: "Здравствуйте, свободны?" }).expect(201)).body;
+    const lift = {
+      reply: () => author.post(`/api/conversations/${thread}/messages`).send({ text: "Да, свободен" }).expect(201),
+      resume: () => author.post("/api/listings/l-repair/resume").send({}).expect(200),
+    };
+    for (const [name, action] of Object.entries(lift))
+      for (const withdrawn of [true, false]) {
+        f.store.run("INSERT INTO listing_response_suspensions VALUES ('l-repair',?,'Пропуски','2026-12-29',3)", providerId);
+        await author.put("/api/listings/l-repair/withdrawn").send({ withdrawn }).expect(200);
+        await action();
+        const mine = (await author.get("/api/dashboard").expect(200)).body.listings
+          .find((item: { id: string }) => item.id === "l-repair");
+        assert.deepEqual([mine.withdrawn, mine.responseSuspended], [withdrawn, false], name);
+        await request(f.app).get("/api/listings/l-repair").expect(withdrawn ? 404 : 200);
+        const { text } = f.store.get<{ text: string }>(
+          "SELECT text FROM notifications WHERE userId=? AND text LIKE '%витрине%' ORDER BY rowid DESC LIMIT 1", providerId)!;
+        assert.equal(/снова доступно на витрине/.test(text), !withdrawn, `${name}: ${text}`);
+      }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("putting a listing back does not lift an operator hide or a missed-reply suspension", async () => {
+  const f = fixture();
+  try {
+    const author = request.agent(f.app);
+    await author.post("/api/auth/demo").send({ role: "provider" }).expect(200);
+    const providerId = (await author.get("/api/auth/me")).body.user.id;
+    const change = (withdrawn: boolean) =>
+      author.put("/api/listings/l-repair/withdrawn").send({ withdrawn }).expect(200);
+    const hides = {
+      listing_moderation: () => f.store.run("INSERT INTO listing_moderation (listingId,operatorId,reason,createdAt) VALUES (?,?,?,?)", "l-repair", providerId, "Проверка", "2026-12-29"),
+      listing_response_suspensions: () => f.store.run("INSERT INTO listing_response_suspensions (listingId,providerId,reason,suspendedAt,missCount) VALUES (?,?,?,?,?)", "l-repair", providerId, "Пропуски", "2026-12-29", 3),
+    };
+    for (const [table, hide] of Object.entries(hides)) {
+      hide();
+      await change(true);
+      assert.deepEqual((await change(false)).body, { withdrawn: false, visible: false });
+      assert.deepEqual((await request(f.app).get("/api/listings?ids=l-repair").expect(200)).body.items, []);
+      f.store.run(`DELETE FROM ${table} WHERE listingId='l-repair'`);
+      await request(f.app).get("/api/listings/l-repair").expect(200);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
