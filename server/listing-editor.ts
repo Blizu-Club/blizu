@@ -196,11 +196,12 @@ export function createListingEditor(store: Store, uploadDir: string) {
       await removeUploads(created);
       throw error;
     }
-    await removeUploads(original
-      .filter((url) => !keep.includes(url))
-      .map((url) => url.slice(url.lastIndexOf("/") + 1))
-      .filter((file) => uploadedImage.test(file)));
+    await removePhotos(original.filter((url) => !keep.includes(url)));
   }
 
-  return { read, update };
+  /** Удаляет с диска загруженные фотографии по их адресам. */
+  const removePhotos = (urls: string[]) =>
+    removeUploads(urls.map((url) => url.slice(url.lastIndexOf("/") + 1)).filter((file) => uploadedImage.test(file)));
+
+  return { read, update, removePhotos };
 }

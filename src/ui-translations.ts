@@ -1,6 +1,64 @@
 import type { Language } from "./lib";
 
 const translated = `
+За людей|On behalf of people|Za druge
+Ждут первого входа|Waiting for first sign-in|Čekaju prvu prijavu
+Переданы людям|Handed over|Predati vlasnicima
+Все профили|All profiles|Svi profili
+Имя или Telegram|Name or Telegram|Ime ili Telegram
+Если человеку некогда размещать самому, сделайте это за него.|If someone has no time to post, do it for them.|Ako neko nema vremena da objavi sam, uradite to umjesto njega.
+Разместить за человека|Post for someone|Objavi za drugoga
+Объявление выйдет от имени человека. Потом вы отправите ему личную ссылку, и профиль станет его.|The listing is published in the person's name. Then you send them a personal link and the profile becomes theirs.|Oglas se objavljuje u ime te osobe. Zatim joj šaljete lični link i profil postaje njen.
+Имя или название|Name or business name|Ime ili naziv
+Так автор будет подписан в объявлении.|This is how the author appears in the listing.|Ovako će autor biti potpisan u oglasu.
+Имя в Telegram|Telegram username|Korisničko ime na Telegramu
+Профиль откроется только с этого аккаунта Telegram.|Only this Telegram account can open the profile.|Profil se može otvoriti samo sa ovog Telegram naloga.
+Согласие человека|The person's consent|Saglasnost osobe
+Когда и где человек согласился. Запись останется в журнале.|When and where the person agreed. This is kept in the log.|Kada i gdje se osoba saglasila. Zapis ostaje u dnevniku.
+Например: согласие в Telegram 30 декабря|For example: agreed on Telegram, 30 December|Na primjer: saglasnost na Telegramu 30. decembra
+Дальше: объявление|Next: the listing|Dalje: oglas
+Профили, созданные за людей|Profiles created for people|Profili napravljeni za druge
+Человек|Person|Osoba
+Объявления|Listings|Oglasi
+Отклики: {0}|Replies: {0}|Odgovori: {0}
+Новая ссылка|New link|Novi link
+Ссылка для входа|Sign-in link|Link za prijavu
+Добавить объявление|Add listing|Dodaj oglas
+Удалить профиль|Delete profile|Obriši profil
+Профиль передан|Handed over|Profil predat
+Ссылка не создана|No link yet|Link nije napravljen
+Ссылка устарела|Link expired|Link je istekao
+Ждём первого входа|Waiting for first sign-in|Čekamo prvu prijavu
+Ссылка до {0}|Link valid until {0}|Link važi do {0}
+У человека уже есть свой аккаунт Blizu. Он может разместить объявление сам.|This person already has a Blizu account and can post on their own.|Ova osoba već ima Blizu nalog i može sama objaviti oglas.
+Ссылку открыли с @{0}. Если человек сменил имя, создайте новую ссылку.|The link was opened from @{0}. If the person changed their username, create a new link.|Link je otvoren sa @{0}. Ako je osoba promijenila ime, napravite novi link.
+Ссылку открыли из Telegram без имени пользователя.|The link was opened from a Telegram account without a username.|Link je otvoren sa Telegram naloga bez korisničkog imena.
+Отправьте эту ссылку человеку|Send this link to the person|Pošaljite ovaj link osobi
+Скопируйте сейчас: второй раз она не показывается. Действует до {0}|Copy it now, it is shown only once. Valid until {0}|Kopirajte ga sada, prikazuje se samo jednom. Važi do {0}
+Ссылка скопирована|Link copied|Link je kopiran
+Скопировать ссылку|Copy link|Kopiraj link
+Если человек сменил имя, исправьте его здесь.|If the person changed their username, correct it here.|Ako je osoba promijenila ime, ispravite ga ovdje.
+Прежняя ссылка сразу перестанет работать.|The previous link stops working at once.|Prethodni link odmah prestaje da važi.
+Создать ссылку|Create link|Napravi link
+Передайте их человеку. Ответить он сможет сам, когда войдёт по ссылке.|Pass them on. The person can answer after signing in with the link.|Prenesite ih osobi. Moći će da odgovori kada se prijavi putem linka.
+Фотография|Photo|Fotografija
+Профиль удалён|Profile deleted|Profil je obrisan
+Профиль, его объявления и переписка удалятся навсегда. Чтобы только убрать объявление, снимите его с витрины.|The profile, its listings and messages are deleted forever. To only remove a listing, take it off display.|Profil, njegovi oglasi i prepiska brišu se zauvijek. Da biste samo uklonili oglas, sklonite ga iz ponude.
+Например, когда и где человек попросил об этом.|For example, when and where the person asked for it.|Na primjer, kada i gdje je osoba to tražila.
+Удаляем…|Deleting…|Brisanje…
+Удалить навсегда|Delete forever|Obriši zauvijek
+Объявление: {0}|Listing: {0}|Oglas: {0}
+Создан профиль за человека|Profile created for a person|Napravljen profil za drugu osobu
+Опубликовано объявление за человека|Listing published for a person|Objavljen oglas za drugu osobu
+Создана личная ссылка для входа|Personal sign-in link created|Napravljen lični link za prijavu
+Объявление снято по просьбе человека|Listing taken down at the person's request|Oglas uklonjen na zahtjev osobe
+Объявление возвращено на витрину|Listing put back on display|Oglas vraćen u ponudu
+Профиль удалён по просьбе человека|Profile deleted at the person's request|Profil obrisan na zahtjev osobe
+Человек уже вошёл и управляет профилем сам.|The person has signed in and manages the profile.|Osoba se već prijavila i sama upravlja profilom.
+Профиль для этого Telegram уже есть в списке. Добавьте объявление в него.|A profile for this Telegram is already in the list. Add the listing to it.|Profil za ovaj Telegram već je na listi. Dodajte oglas u njega.
+У этого человека уже есть аккаунт Blizu.|This person already has a Blizu account.|Ova osoba već ima Blizu nalog.
+Бот Telegram не настроен, ссылку создать нельзя.|The Telegram bot is not set up, so a link cannot be created.|Telegram bot nije podešen, pa link nije moguće napraviti.
+У человека есть заявки, отклики или сделки, поэтому удалить профиль нельзя. Его можно заблокировать.|This person has requests, offers or deals, so the profile cannot be deleted. You can block it.|Ova osoba ima zahtjeve, ponude ili poslove, pa se profil ne može obrisati. Možete ga blokirati.
 Снять с витрины|Take off display|Ukloni iz ponude
 Вернуть на витрину|Put back on display|Vrati u ponudu
 Снято с витрины|Taken off display|Uklonjeno iz ponude

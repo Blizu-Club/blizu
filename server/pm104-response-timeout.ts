@@ -105,6 +105,8 @@ export function recordPm104ConversationMessage(store: Store, conversationId: str
     return;
   }
   if (authorId !== thread.customerId) return;
+  // Объявление разместил оператор, а человек ещё не вошёл и ответить не может (PM-105).
+  if (store.get("SELECT userId FROM placed_profiles WHERE userId=? AND claimedAt IS NULL", thread.providerId)) return;
   const openedAt = store.get<{ openedAt: string }>(
     "SELECT openedAt FROM pm104_response_timers WHERE conversationId=?",
     conversationId,

@@ -578,12 +578,15 @@ export function CharterConsent() {
 
 export function CreateModal({
   kind: initialKind,
-  preset,
+  preset: initialPreset,
+  placement,
   onClose,
   deliveryEnabled,
 }: {
   kind: CreateKind;
   preset?: CreatePreset;
+  /** Оператор публикует объявление от имени этого человека. */
+  placement?: { id: string; name: string; city: string };
   onClose: () => void;
   deliveryEnabled: boolean;
 }) {
@@ -591,7 +594,8 @@ export function CreateModal({
   const { language } = useI18n();
   const { user } = useAuth();
   const [kind, setKind] = useState(initialKind);
-  const draftKey = `blizu.draft.${user?.id}.${preset?.id ?? preset?.productUrl ?? "new"}`;
+  const preset: CreatePreset | undefined = placement ? { city: placement.city } : initialPreset;
+  const draftKey = `blizu.draft.${user?.id}.${placement?.id ?? preset?.id ?? preset?.productUrl ?? "new"}`;
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>(
     () => {
       try {
@@ -656,8 +660,9 @@ export function CreateModal({
           ...priceFields(priceType, values.price),
           image: categoryImage[selectedCategory] ?? "home",
         };
+        const path = placement ? `/operator/placements/${placement.id}/listings` : "/listings";
         if (!listingPhotos.length) {
-          return api<{ id: string }>("/listings", {
+          return api<{ id: string }>(path, {
             method: "POST",
             body: json(listing),
           });
@@ -666,7 +671,7 @@ export function CreateModal({
         payload.append("data", JSON.stringify(listing));
         const preparedPhotos = await prepareListingPhotos(listingPhotos);
         for (const photo of preparedPhotos) payload.append("photos", photo, photo.name);
-        return api<{ id: string }>("/listings", {
+        return api<{ id: string }>(path, {
           method: "POST",
           body: payload,
         });
@@ -684,7 +689,7 @@ export function CreateModal({
       } catch {}
       qc.invalidateQueries();
       onClose();
-      navigate(
+      if (!placement) navigate(
         kind === "listing"
           ? `/listings/${result.id}`
           : `/requests/${result.id}`,
@@ -713,6 +718,8 @@ export function CreateModal({
       title={
         kind === "delivery"
           ? tr("Доставим то, чего не хватает")
+          : placement
+            ? tr("Объявление: {0}", placement.name)
           : kind === "listing"
             ? tr("Ваше предложение")
             : tr("Что нужно сделать?")
@@ -727,7 +734,7 @@ export function CreateModal({
             )
           : tr("Расскажите чуть подробнее, чтобы быстрее найти своих людей.")}
       </p>
-      <div className="create-tabs">
+      {!placement && <div className="create-tabs">
         <button
           disabled={mutation.isPending}
           className={kind === "request" ? "active" : ""}
@@ -772,7 +779,7 @@ export function CreateModal({
           <BriefcaseBusiness size={16} />
           {tr("Предложение")}
         </button>
-      </div>
+      </div>}
       <form
         ref={listingForm}
         key={`${kind}-${draftRevision}`}

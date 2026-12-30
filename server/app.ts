@@ -2,6 +2,7 @@ import express, {
   type Request,
   type Response,
   type NextFunction,
+  type RequestHandler,
 } from "express";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
@@ -45,7 +46,9 @@ import {
   VISIBLE_LISTING_SQL,
   WITHDRAWN_LISTING_SQL,
 } from "./moderation.js";
-import { registerOperatorRoutes } from "./operator.js";
+import { registerOperatorRoutes, requireOperator } from "./operator.js";
+import { claimPlacement, forwardPlacementNotifications, registerPlacementRoutes } from "./placements.js";
+import { telegramUsername } from "./telegram-username.js";
 import { attachListingSources } from "./listing-sources.js";
 import { createListingEditor, isListingImageFile } from "./listing-editor.js";
 import { isListingWithdrawn, setListingWithdrawn } from "./listing-withdrawal.js";
@@ -108,17 +111,6 @@ const singlePriceType = (value: { negotiablePrice: boolean; exchange: boolean })
 const singlePriceTypeError = { message: "Выберите что-то одно: договорную цену или обмен." };
 // Объявления, у которых есть точная цена, в том числе 0.
 const exactPrice = `l.negotiablePrice=0 AND l.exchange=0 AND NOT EXISTS (SELECT 1 FROM listing_sources ls WHERE ls.listingId=l.id AND ls.priceKnown=0)`;
-const telegramUsername = z
-  .string()
-  .trim()
-  .max(64)
-  .regex(
-    /^(?:(?:@|(?:https?:\/\/)?t\.me\/)?[a-z][a-z0-9_]{3,31}\/?)?$/i,
-    "Укажите имя пользователя Telegram, например @username.",
-  )
-  .transform((value) =>
-    value.replace(/^(?:@|(?:https?:\/\/)?t\.me\/)|\/$/gi, ""),
-  );
 const viberNumber = z
   .string()
   .trim()
@@ -655,7 +647,7 @@ export function createApp(options: AppOptions = {}) {
     const linked = store.get<{ userId: string }>(
       "SELECT userId FROM auth_identities WHERE provider='telegram' AND providerUserId=?",
       identity.id,
-    );
+    ) ?? claimPlacement(store, identity);
     if (linked) {
       void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
       const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
@@ -1565,99 +1557,101 @@ export function createApp(options: AppOptions = {}) {
     if (preview && item.visible) res.set("Cache-Control", "private, no-cache");
     res.sendFile(preview ?? resolve(uploadDir, "listings", file));
   });
-  app.post(
-    "/api/listings",
-    requireUser,
+  const receiveListing: RequestHandler[] = [
     (req: AuthRequest, _res, next) => {
       if (Number(req.get("content-length")) > maxListingPhotoBytes + 128 * 1024)
         throw new HttpError(413, "Размер фотографии превышает 5 МБ.");
       next();
     },
     receiveListingPhotos,
-    async (req: AuthRequest, res) => {
-      let body: unknown = req.body;
-      if (req.is("multipart/form-data")) {
-        try {
-          body = JSON.parse(req.body.data);
-        } catch (error) {
-          throw new HttpError(400, "Некорректные данные объявления.", error);
-        }
-      }
-      const input = listingFields
-        .extend({
-          price: listingPrice.nullable(),
-          negotiablePrice: z.boolean().default(false),
-          exchange: z.boolean().default(false),
-          image: z
-            .enum([
-              "repair",
-              "food",
-              "auto",
-              "wellness",
-              "business",
-              "education",
-              "market",
-              "delivery",
-              "home",
-            ])
-            .default("home"),
-        })
-        .refine(singlePriceType, singlePriceTypeError)
-        .refine((value) => value.negotiablePrice || value.exchange || value.price !== null, {
-          message: "Укажите цену или выберите «По договорённости», «Бесплатно» или «Обмен».",
-        })
-        .parse(body);
-      const id = randomUUID();
-      const files = (req.files as Express.Multer.File[] | undefined) ?? [];
-      if (files.reduce((total, file) => total + file.size, 0) > maxListingPhotoBytes)
-        throw new HttpError(413, "Общий размер фотографий превышает 5 МБ.");
-      store.transaction(() => {
-        store.run(
-          "INSERT INTO listings (id,providerId,title,description,category,city,price,negotiablePrice,exchange,unit,image,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-          id,
-          req.user!.id,
-          input.title,
-          input.description,
-          input.category,
-          expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city])[0] ?? input.city,
-          input.exchange ? 0 : (input.price ?? 0),
-          Number(input.negotiablePrice),
-          Number(input.exchange),
-          input.unit,
-          `/images/${input.image}.jpg`,
-          now(),
-        );
-        for (const serviceCity of expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city]))
-          store.run("INSERT OR IGNORE INTO listing_service_cities (listingId,city) VALUES (?,?)", id, serviceCity);
-        if (input.telegram || input.viber) {
-          store.run(
-            "INSERT INTO listing_contacts (listingId,telegram,viber) VALUES (?,?,?)",
-            id,
-            input.telegram,
-            input.viber,
-          );
-        }
-      });
+  ];
+  /** Публикует объявление от имени ownerId: сам автор или человек, за которого размещает оператор. */
+  async function publishListing(ownerId: string, req: AuthRequest) {
+    let body: unknown = req.body;
+    if (req.is("multipart/form-data")) {
       try {
-        if (files.length) {
-          await listingEditor.update(
-            id,
-            req.user!.id,
-            {
-              ...input,
-              revision: 0,
-              photos: files.map((_, upload) => ({ upload })),
-            },
-            files,
-          );
-        }
+        body = JSON.parse(req.body.data);
       } catch (error) {
-        store.run("DELETE FROM listings WHERE id=?", id);
-        throw error;
+        throw new HttpError(400, "Некорректные данные объявления.", error);
       }
-      res.status(201).json({ id });
-    },
-  );
+    }
+    const input = listingFields
+      .extend({
+        price: listingPrice.nullable(),
+        negotiablePrice: z.boolean().default(false),
+        exchange: z.boolean().default(false),
+        image: z
+          .enum([
+            "repair",
+            "food",
+            "auto",
+            "wellness",
+            "business",
+            "education",
+            "market",
+            "delivery",
+            "home",
+          ])
+          .default("home"),
+      })
+      .refine(singlePriceType, singlePriceTypeError)
+      .refine((value) => value.negotiablePrice || value.exchange || value.price !== null, {
+        message: "Укажите цену или выберите «По договорённости», «Бесплатно» или «Обмен».",
+      })
+      .parse(body);
+    const id = randomUUID();
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (files.reduce((total, file) => total + file.size, 0) > maxListingPhotoBytes)
+      throw new HttpError(413, "Общий размер фотографий превышает 5 МБ.");
+    store.transaction(() => {
+      store.run(
+        "INSERT INTO listings (id,providerId,title,description,category,city,price,negotiablePrice,exchange,unit,image,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        id,
+        ownerId,
+        input.title,
+        input.description,
+        input.category,
+        expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city])[0] ?? input.city,
+        input.exchange ? 0 : (input.price ?? 0),
+        Number(input.negotiablePrice),
+        Number(input.exchange),
+        input.unit,
+        `/images/${input.image}.jpg`,
+        now(),
+      );
+      for (const serviceCity of expandServiceArea(input.serviceAreaType, input.serviceCities ?? [input.city]))
+        store.run("INSERT OR IGNORE INTO listing_service_cities (listingId,city) VALUES (?,?)", id, serviceCity);
+      if (input.telegram || input.viber) {
+        store.run(
+          "INSERT INTO listing_contacts (listingId,telegram,viber) VALUES (?,?,?)",
+          id,
+          input.telegram,
+          input.viber,
+        );
+      }
+    });
+    try {
+      if (files.length) {
+        await listingEditor.update(
+          id,
+          ownerId,
+          {
+            ...input,
+            revision: 0,
+            photos: files.map((_, upload) => ({ upload })),
+          },
+          files,
+        );
+      }
+    } catch (error) {
+      store.run("DELETE FROM listings WHERE id=?", id);
+      throw error;
+    }
+    return id;
+  }
+  app.post("/api/listings", requireUser, ...receiveListing, async (req: AuthRequest, res) => {
+    res.status(201).json({ id: await publishListing(req.user!.id, req) });
+  });
   app.get("/api/favorites", requireUser, (req: AuthRequest, res) =>
     res.json({
       ids: store
@@ -2397,6 +2391,16 @@ export function createApp(options: AppOptions = {}) {
     res.json({ ok: true });
   });
   registerClientErrors(app, store);
+  registerPlacementRoutes(app, store, {
+    requireOperator: [requireUser, requireOperator],
+    receiveListing,
+    publishListing,
+    removeListingPhotos: listingEditor.removePhotos,
+    uploadDir,
+    // Ссылку открывает бот, поэтому нужен и его адрес, и webhook.
+    botUsername: options.telegramWebhookSecret ? telegramBotUsername : "",
+  });
+  forwardPlacementNotifications(store);
   registerOperatorRoutes(app, store, requireUser);
   app.use("/api", (_req, _res, next) =>
     next(new HttpError(404, "Маршрут не найден.")),

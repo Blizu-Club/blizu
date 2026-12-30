@@ -43,6 +43,11 @@ const reportsSql = `SELECT r.*,u.name reporterName,op.name resolvedByName,
   FROM reports r JOIN users u ON u.id=r.reporterId LEFT JOIN users op ON op.id=r.resolvedBy
   LEFT JOIN listings l ON r.targetType='listing' AND l.id=r.targetId LEFT JOIN users target ON r.targetType='user' AND target.id=r.targetId`;
 
+export const requireOperator: RequestHandler = (req: AuthRequest, _res, next) =>
+  req.user?.isOperator
+    ? next()
+    : next(new HttpError(403, "Панель доступна только операторам сервиса."));
+
 export function registerOperatorRoutes(
   app: Express,
   store: Store,
@@ -131,12 +136,7 @@ export function registerOperatorRoutes(
   app.use(
     "/api/operator",
     requireUser,
-    (req: AuthRequest, _res, next) =>
-      req.user?.isOperator
-        ? next()
-        : next(
-            new HttpError(403, "Панель доступна только операторам сервиса."),
-          ),
+    requireOperator,
     router,
   );
   const count = (sql: string, params: (string | number)[] = []) =>

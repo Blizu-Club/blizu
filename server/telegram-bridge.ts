@@ -20,6 +20,7 @@ import {
   isTelegramLoginStart,
   telegramLoginMessage,
 } from "./telegram-app-login.js";
+import { isPlacementStart, openPlacementLink, placementMessage, placementRefusals } from "./placements.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -265,7 +266,7 @@ export function registerTelegramBridge(
     let replyMessageId: string | null = null;
     let loginUserId: string | null = null;
     let botReply: string | null = null;
-    let loginMessage: ReturnType<typeof telegramLoginMessage> | null = null;
+    let loginMessage: ReturnType<typeof telegramLoginMessage> | ReturnType<typeof placementMessage> | null = null;
     try {
       store.transaction(() => {
         store.run("DELETE FROM telegram_webhook_updates WHERE receivedAt<?", new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString());
@@ -283,14 +284,30 @@ export function registerTelegramBridge(
           update.chatId,
         );
 
-        if (startToken && isTelegramLoginStart(startToken)) {
+        const sender = () => {
           const from = (req.body as any).message.from as Record<string, unknown>;
           const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-          const confirmed = confirmTelegramLogin(store, startToken, {
+          return {
             id: update.fromId,
             name: [text(from.first_name), text(from.last_name)].filter(Boolean).join(" ").slice(0, 80),
             username: text(from.username).slice(0, 64),
+          };
+        };
+        if (startToken && isPlacementStart(startToken)) {
+          const opened = openPlacementLink(store, startToken, sender());
+          const ready = opened.status === "ready";
+          if (ready) loginUserId = opened.userId;
+          store.log({
+            action: "telegram.login", userId: loginUserId, result: ready ? "started" : "failed", level: ready ? "info" : "warn",
+            reason: ready ? "Открыта личная ссылка на профиль, отправляем кнопку входа" : `Личная ссылка не сработала: ${placementRefusals[opened.status]}`,
           });
+          if (ready) loginMessage = placementMessage(options.appOrigin, update.chatId, opened.linkToken);
+          else botReply = placementRefusals[opened.status];
+          return;
+        }
+
+        if (startToken && isTelegramLoginStart(startToken)) {
+          const confirmed = confirmTelegramLogin(store, startToken, sender());
           const userId = store.get<{ userId: string }>(
             "SELECT userId FROM auth_identities WHERE provider='telegram' AND providerUserId=?", update.fromId,
           )?.userId;

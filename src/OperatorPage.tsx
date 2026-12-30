@@ -15,6 +15,7 @@ import {
   ScrollText,
   Search,
   ShieldCheck,
+  UserPlus,
   UserRound,
   Users,
   X,
@@ -28,9 +29,11 @@ import {
   type OperatorReport,
   type OperatorSummary,
   type OperatorUser,
+  type Placement,
 } from "../shared/operator";
 import { api, date, json, useAuth, useToast } from "./lib";
 import { OperatorLogs } from "./OperatorLogs";
+import { NewPlacement, PlacementsTable } from "./OperatorPlacements";
 import { listingPrice, listingCity } from "./listing-format";
 import {
   Empty,
@@ -41,8 +44,8 @@ import {
   Modal,
 } from "./components/ui";
 
-type Tab = "reports" | "users" | "listings" | "audit" | "logs";
-type Row = OperatorUser | OperatorListing | OperatorReport | OperatorAudit;
+type Tab = "reports" | "users" | "listings" | "placements" | "audit" | "logs";
+type Row = OperatorUser | OperatorListing | OperatorReport | OperatorAudit | Placement;
 type Change = {
   resource: "users" | "listings";
   id: string;
@@ -53,6 +56,7 @@ const tabs: { id: Tab; label: string; icon: typeof Flag }[] = [
   { id: "reports", label: "Обращения", icon: Flag },
   { id: "users", label: "Пользователи", icon: Users },
   { id: "listings", label: "Предложения", icon: Eye },
+  { id: "placements", label: "За людей", icon: UserPlus },
   { id: "audit", label: "Журнал действий", icon: BookOpen },
   { id: "logs", label: "Логи", icon: ScrollText },
 ];
@@ -74,6 +78,11 @@ const states: Record<Tab, [string, string][]> = {
     ["all", "Все обращения"],
     ["resolved", "Рассмотренные"],
     ["dismissed", "Отклонённые"],
+  ],
+  placements: [
+    ["waiting", "Ждут первого входа"],
+    ["claimed", "Переданы людям"],
+    ["all", "Все профили"],
   ],
   audit: [["all", "Все действия"]],
   logs: [["all", "Все записи"]],
@@ -172,7 +181,10 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
     1,
     Math.min(100000, Math.floor(Number(params.get("page")) || 1)),
   );
+  // Уведомление об отклике открывает одного человека.
+  const person = tab === "placements" ? (params.get("person") || "").slice(0, 100) : "";
   const [search, setSearch] = useState(q);
+  const [placing, setPlacing] = useState(false);
   const [change, setChange] = useState<Change | null>(null);
   const [report, setReport] = useState<OperatorReport | null>(null);
   useEffect(() => setSearch(q), [q]);
@@ -187,6 +199,7 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
     state,
     page: String(page),
     pageSize: "20",
+    ...(person && { person }),
   });
   const { data, isPending, isFetching, error, refetch } = useQuery({
     queryKey: ["operator", tab, query.toString(), user?.id],
@@ -208,6 +221,7 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
         const next = new URLSearchParams(current);
         next.set("tab", tab);
         next.delete("page");
+        next.delete("person");
         Object.entries(values).forEach(([key, value]) =>
           value ? next.set(key, value) : next.delete(key),
         );
@@ -387,6 +401,8 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
                 ? tr("Имя, email или город")
                 : tab === "audit"
                   ? tr("Участник, действие или причина")
+                  : tab === "placements"
+                    ? tr("Имя или Telegram")
                   : tr("Название, участник или текст")
             }
           />
@@ -410,12 +426,18 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
             </select>
           </label>
         )}
+        {tab === "placements" && (
+          <button className="button primary placement-new" onClick={() => setPlacing(true)}>
+            <UserPlus size={16} />
+            {tr("Разместить за человека")}
+          </button>
+        )}
       </div>
       <div className="operator-results">
         <span role="status">
           {isFetching ? tr("Обновляем данные…") : tr("Записей: {0}", total)}
         </span>
-        {(q || state !== states[tab][0][0]) && (
+        {(q || person || state !== states[tab][0][0]) && (
           <button onClick={reset}>
             {tr("Сбросить фильтры")}
             <X size={13} />
@@ -448,6 +470,8 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
                   ? tr(
                       "Причина и результат каждого действия появятся в журнале.",
                     )
+                  : tab === "placements" && !q && !person
+                    ? tr("Если человеку некогда размещать самому, сделайте это за него.")
                   : tr("Измените фильтр или поисковый запрос.")
             }
           />
@@ -660,6 +684,7 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
                 </tbody>
               </table>
             )}
+            {tab === "placements" && <PlacementsTable items={data.items as Placement[]} />}
             {tab === "reports" && (
               <table className="operator-table" role="table">
                 <caption className="visually-hidden">
@@ -796,6 +821,7 @@ export function OperatorPage({ requireLogin }: { requireLogin: () => void }) {
           "Блокировки и скрытие обратимы. Коммерческие споры рассматриваются арбитром в заказе.",
         )}
       </p>
+      {placing && <NewPlacement onClose={() => setPlacing(false)} />}
       {change && (
         <ChangeModal change={change} onClose={() => setChange(null)} />
       )}
