@@ -984,8 +984,8 @@ export function createApp(options: AppOptions = {}) {
     }
     const handoffCode = randomBytes(32).toString("base64url");
     const claimed = store.run(
-      "UPDATE native_oauth_attempts SET handoffHash=? WHERE stateHash=? AND handoffHash IS NULL AND expiresAt>?",
-      digest(handoffCode), stateHash, now(),
+      "UPDATE native_oauth_attempts SET handoffHash=?,userId=? WHERE stateHash=? AND handoffHash IS NULL AND expiresAt>?",
+      digest(handoffCode), userId, stateHash, now(),
     );
     if (!claimed.changes) throw new HttpError(401, "Сеанс входа Google уже использован. Начните заново.");
     return res.redirect("blizu://auth/google?state=" + encodeURIComponent(state) + "&code=" + encodeURIComponent(handoffCode));
@@ -997,8 +997,8 @@ export function createApp(options: AppOptions = {}) {
       codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
     }).strict().parse(req.body);
     const stateHash = digest(input.state);
-    const row = store.get<{ appChallenge: string; expiresAt: string; handoffHash: string | null }>(
-      "SELECT appChallenge,expiresAt,handoffHash FROM native_oauth_attempts WHERE stateHash=?",
+    const row = store.get<{ appChallenge: string; expiresAt: string; handoffHash: string | null; userId: string | null }>(
+      "SELECT appChallenge,expiresAt,handoffHash,userId FROM native_oauth_attempts WHERE stateHash=?",
       stateHash,
     );
     const challenge = createHash("sha256").update(input.codeVerifier).digest("base64url");
@@ -1011,14 +1011,8 @@ export function createApp(options: AppOptions = {}) {
       stateHash, digest(input.code), now(),
     ));
     if (!consumed.changes) throw new HttpError(401, "Подтверждение Google уже использовано.");
-    const userId = store.get<{ userId: string }>(
-      "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=(" +
-      "SELECT providerUserId FROM auth_identities WHERE userId=(SELECT id FROM users WHERE id=? LIMIT 1) AND provider='google') LIMIT 1",
-      "",
-    )?.userId;
-    // The verified identity is resolved from the one-time attempt's server-side association below.
-    if (!userId) throw new HttpError(401, "Не удалось завершить вход Google. Начните заново.");
-    res.json(issueNativeSession(userId));
+    if (!row.userId) throw new HttpError(401, "Не удалось завершить вход Google. Начните заново.");
+    res.json(issueNativeSession(row.userId));
   });
   app.get("/api/auth/charter", (_req, res) =>
     res.json({
