@@ -37,6 +37,7 @@ import {
   type Incident,
 } from "../shared/types.js";
 import { Store, now, seedDemo, seedDemoOperator } from "./db.js";
+import { createNativeSession, findNativeAccessUserId, revokeNativeSession, rotateNativeRefreshToken } from "./native-auth.js";
 import { seedDemoCatalog } from "./demo-catalog.js";
 import { HttpError } from "./errors.js";
 export { HttpError } from "./errors.js";
@@ -63,6 +64,8 @@ import {
   previewTelegramLogin,
   takeTelegramLoginByCode,
   takeTelegramLoginByLink,
+  takeTelegramLoginByState,
+  isTelegramLoginConfirmed,
 } from "./telegram-app-login.js";
 import { safeTextEqual, verifyGoogleIdToken, verifyTelegramLoginData, type TelegramIdentity } from "./social-auth.js";
 import { registerClientErrors, registerRequestLog } from "./request-log.js";
@@ -190,6 +193,7 @@ export type AppOptions = {
   googleClientId?: string;
   googleClientSecret?: string;
   googleRedirectUri?: string;
+  googleNativeRedirectUri?: string;
 };
 
 export async function passwordHash(password: string) {
@@ -225,6 +229,7 @@ export function createApp(options: AppOptions = {}) {
   const googleClientSecret = options.googleClientSecret ?? "";
   const appOrigin = options.origin ?? "http://localhost:5173";
   const googleRedirectUri = options.googleRedirectUri ?? (appOrigin + "/api/auth/google/callback");
+  const googleNativeRedirectUri = options.googleNativeRedirectUri ?? (appOrigin + "/api/auth/native/google/callback");
   const publicListings = deliveryEnabled
     ? VISIBLE_LISTING_SQL
     : `${VISIBLE_LISTING_SQL} AND NOT (l.id='l-delivery' AND u.id='demo-logistic')`;
@@ -298,26 +303,36 @@ export function createApp(options: AppOptions = {}) {
       charterVersion,
     );
   app.use("/api", (req: AuthRequest, _res, next) => {
-    const token = req.cookies.blizu_session;
-    if (typeof token === "string") {
-      const user = store.get<User>(
-        `SELECT ${userSelect
-          .split(",")
-          .map((c) => `u.${c}`)
-          .join(
-            ",",
-          )},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator FROM sessions s JOIN users u ON u.id=s.userId WHERE s.token=? AND s.expiresAt>? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
-        digest(token),
-        now(),
-      );
-      if (user)
-        req.user = {
-          ...user,
-          verified: Boolean(user.verified),
-          isOperator: Boolean(user.isOperator),
-          charterAccepted: hasAcceptedCharter(user.id),
-        };
-    }
+    const cookieToken = req.cookies.blizu_session;
+    const authorization = req.get("authorization") ?? "";
+    const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    const nativeUserId = typeof cookieToken !== "string" && bearerToken
+      ? findNativeAccessUserId(store, bearerToken)
+      : null;
+    const user = typeof cookieToken === "string"
+      ? store.get<User>(
+          `SELECT ${userSelect
+            .split(",")
+            .map((c) => `u.${c}`)
+            .join(",")},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+           FROM sessions s JOIN users u ON u.id=s.userId
+           WHERE s.token=? AND s.expiresAt>? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
+          digest(cookieToken), now(),
+        )
+      : nativeUserId
+        ? store.get<User>(
+            `SELECT ${userSelect},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+             FROM users u WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
+            nativeUserId,
+          )
+        : undefined;
+    if (user)
+      req.user = {
+        ...user,
+        verified: Boolean(user.verified),
+        isOperator: Boolean(user.isOperator),
+        charterAccepted: hasAcceptedCharter(user.id),
+      };
     next();
   });
   const requireAuthenticated = (req: AuthRequest, _res: Response, next: NextFunction) =>
@@ -356,6 +371,13 @@ export function createApp(options: AppOptions = {}) {
     windowMs: 15 * 60_000,
     limit: 30,
     message: { error: "Слишком много попыток. Попробуйте через 15 минут." },
+  });
+  const nativeTelegramPollLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 150,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Слишком много проверок Telegram. Начните вход заново." },
   });
   const emailCodeLimiter = rateLimit({
     windowMs: 15 * 60_000,
@@ -643,15 +665,17 @@ export function createApp(options: AppOptions = {}) {
     await linkTelegramChatOnLogin(store, telegramBotToken, userId, identity.id, identity.username);
   }
   // Both Telegram logins end here, so the same Telegram account always opens the same Blizu account.
-  async function signInWithTelegram(res: Response, identity: TelegramIdentity) {
+  async function signInWithTelegram(res: Response, identity: TelegramIdentity, native = false) {
     const linked = store.get<{ userId: string }>(
       "SELECT userId FROM auth_identities WHERE provider='telegram' AND providerUserId=?",
       identity.id,
     ) ?? claimPlacement(store, identity);
     if (linked) {
-      void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
+      if (native) await linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
+      else void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
       const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
       if (restriction) {
+        if (native) throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
         const reason = startAppealSession(res, linked.userId);
         const appeal = store.get<{ status: string; resolution: string; updatedAt: string }>(
           "SELECT status,resolution,updatedAt FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' ORDER BY createdAt DESC LIMIT 1",
@@ -659,7 +683,7 @@ export function createApp(options: AppOptions = {}) {
         );
         return { blocked: true, reason, appeal };
       }
-      return { user: startSession(res, linked.userId) };
+      return native ? issueNativeSession(linked.userId) : { user: startSession(res, linked.userId) };
     }
     const email = "telegram-" + identity.id + "@telegram.blizu.invalid";
     const existingEmail = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", email);
@@ -670,26 +694,35 @@ export function createApp(options: AppOptions = {}) {
     store.transaction(() => {
       store.run(
         "INSERT INTO users (id,name,email,password,city,role,contact,rating,verified,createdAt) VALUES (?,?,?,?,?,?,?,0,?,?)",
-        id,
-        identity.name || "Пользователь Telegram",
-        email,
-        password,
-        DEFAULT_CITY,
-        "customer",
-        "",
-        1,
-        now(),
+        id, identity.name || "Пользователь Telegram", email, password, DEFAULT_CITY, "customer", "", 1, now(),
       );
       store.run(
         "INSERT INTO auth_identities (provider,providerUserId,userId,createdAt) VALUES ('telegram',?,?,?)",
-        identity.id,
-        id,
-        now(),
+        identity.id, id, now(),
       );
     });
-    void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
-    return { user: startSession(res, id) };
+    if (native) await linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
+    else void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
+    return native ? issueNativeSession(id) : { user: startSession(res, id) };
   }
+  app.post("/api/auth/native/telegram/prepare", authLimiter, (req, res) => {
+    if (!telegramBotToken || !telegramBotUsername || !options.telegramWebhookSecret)
+      throw new HttpError(503, "Вход через Telegram временно не настроен.");
+    const state = randomBytes(32).toString("base64url");
+    const botUrl = createTelegramLoginUrl(store, telegramBotUsername, state);
+    res.json({ state, botUrl, expiresInSeconds: 600 });
+  });
+  app.post("/api/auth/native/telegram/status", nativeTelegramPollLimiter, (req, res) => {
+    const input = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    res.json({ confirmed: isTelegramLoginConfirmed(store, input.state) });
+  });
+  app.post("/api/auth/native/telegram/finish", authLimiter, async (req, res) => {
+    const input = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    const confirmed = takeTelegramLoginByState(store, input.state);
+    if (!confirmed) throw new HttpError(401, "Подтверждение Telegram не найдено, истекло или уже использовано.");
+    const result = await signInWithTelegram(res, confirmed.identity, true);
+    res.json(result);
+  });
   const telegramLoginToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
   const telegramLoginExpired = "Ссылка для входа устарела или уже использована. Начните вход заново.";
   app.post("/api/auth/telegram/app/preview", authLimiter, (req: AuthRequest, res) => {
@@ -867,6 +900,158 @@ export function createApp(options: AppOptions = {}) {
     startSession(res, id);
     res.redirect(appOrigin);
   });
+  app.post("/api/auth/native/google/start", authLimiter, (req, res) => {
+    if (!googleClientId || !googleClientSecret)
+      throw new HttpError(503, "Вход через Google временно не настроен.");
+    const input = z.object({ codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    const state = randomBytes(32).toString("base64url");
+    const nonce = randomBytes(32).toString("base64url");
+    const googleVerifier = randomBytes(32).toString("base64url");
+    const googleChallenge = createHash("sha256").update(googleVerifier).digest("base64url");
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    store.run("DELETE FROM native_oauth_attempts WHERE expiresAt<=?", now());
+    store.run(
+      "INSERT INTO native_oauth_attempts (stateHash,nonce,googleVerifier,appChallenge,expiresAt,createdAt) VALUES (?,?,?,?,?,?)",
+      digest(state), nonce, googleVerifier, input.codeChallenge, expiresAt, now(),
+    );
+    const params = new URLSearchParams({
+      client_id: googleClientId,
+      redirect_uri: googleNativeRedirectUri,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      nonce,
+      code_challenge: googleChallenge,
+      code_challenge_method: "S256",
+      prompt: "select_account",
+    });
+    res.json({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?" + params.toString(),
+      state,
+      expiresInSeconds: 600,
+    });
+  });
+  app.get("/api/auth/native/google/callback", async (req, res) => {
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    if (!/^[A-Za-z0-9_-]{43}$/.test(state))
+      throw new HttpError(400, "Проверка входа Google не пройдена. Начните заново.");
+    const nativeGoogleError = (code: string) =>
+      res.redirect("blizu://auth/google?state=" + encodeURIComponent(state) + "&error=" + encodeURIComponent(code));
+    const stateHash = digest(state);
+    const pending = state
+      ? store.get<{ nonce: string; googleVerifier: string; expiresAt: string; handoffHash: string | null }>(
+          "SELECT nonce,googleVerifier,expiresAt,handoffHash FROM native_oauth_attempts WHERE stateHash=?",
+          stateHash,
+        )
+      : undefined;
+    if (!pending) return nativeGoogleError("expired");
+    if (pending.expiresAt <= now()) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("expired");
+    }
+    if (pending.handoffHash) return nativeGoogleError("already_completed");
+    if (req.query.error || typeof req.query.code !== "string") {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("cancelled");
+    }
+    let tokenResponse: Awaited<ReturnType<typeof fetch>>;
+    try {
+      tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code: req.query.code,
+          client_id: googleClientId,
+          client_secret: googleClientSecret,
+          redirect_uri: googleNativeRedirectUri,
+          grant_type: "authorization_code",
+          code_verifier: pending.googleVerifier,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+  
+    } catch (error) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("google_unavailable");
+    }
+    if (!tokenResponse.ok) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("google_rejected");
+    }
+    const tokenData = await tokenResponse.json() as { id_token?: string };
+    if (!tokenData.id_token) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("verification");
+    }
+    let identity;
+    try {
+      identity = await verifyGoogleIdToken(tokenData.id_token, googleClientId, pending.nonce);
+    } catch (error) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("verification");
+    }
+    let userId = store.get<{ userId: string }>(
+      "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=?",
+      identity.sub,
+    )?.userId;
+    if (userId) {
+      const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", userId);
+      if (restriction) {
+        store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+        return nativeGoogleError("account_blocked");
+      }
+    } else {
+      const emailOwner = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", identity.email);
+      if (emailOwner) {
+        store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+        return nativeGoogleError("account_conflict");
+      }
+      const newUserId = randomUUID();
+      userId = newUserId;
+      const password = await passwordHash(randomBytes(32).toString("hex"));
+      store.transaction(() => {
+        store.run(
+          "INSERT INTO users (id,name,email,password,city,role,contact,rating,verified,createdAt) VALUES (?,?,?,?,?,?,?,0,?,?)",
+          newUserId, identity.name, identity.email, password, DEFAULT_CITY, "customer", "", 1, now(),
+        );
+        store.run(
+          "INSERT INTO auth_identities (provider,providerUserId,userId,createdAt) VALUES ('google',?,?,?)",
+          identity.sub, newUserId, now(),
+        );
+      });
+    }
+    const handoffCode = randomBytes(32).toString("base64url");
+    const claimed = store.run(
+      "UPDATE native_oauth_attempts SET handoffHash=?,userId=? WHERE stateHash=? AND handoffHash IS NULL AND expiresAt>?",
+      digest(handoffCode), userId, stateHash, now(),
+    );
+    if (!claimed.changes) throw new HttpError(401, "Сеанс входа Google уже использован. Начните заново.");
+    return res.redirect("blizu://auth/google?state=" + encodeURIComponent(state) + "&code=" + encodeURIComponent(handoffCode));
+  });
+  app.post("/api/auth/native/google/exchange", authLimiter, (req, res) => {
+    const input = z.object({
+      state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+    }).strict().parse(req.body);
+    const stateHash = digest(input.state);
+    const row = store.get<{ appChallenge: string; expiresAt: string; handoffHash: string | null; userId: string | null }>(
+      "SELECT appChallenge,expiresAt,handoffHash,userId FROM native_oauth_attempts WHERE stateHash=?",
+      stateHash,
+    );
+    const challenge = createHash("sha256").update(input.codeVerifier).digest("base64url");
+    if (!row || row.expiresAt <= now() || !row.handoffHash ||
+        !safeTextEqual(row.handoffHash, digest(input.code)) ||
+        !safeTextEqual(row.appChallenge, challenge))
+      throw new HttpError(401, "Подтверждение Google недействительно или устарело. Начните вход заново.");
+    const consumed = store.transaction(() => store.run(
+      "DELETE FROM native_oauth_attempts WHERE stateHash=? AND handoffHash=? AND expiresAt>?",
+      stateHash, digest(input.code), now(),
+    ));
+    if (!consumed.changes) throw new HttpError(401, "Подтверждение Google уже использовано.");
+    if (!row.userId) throw new HttpError(401, "Не удалось завершить вход Google. Начните заново.");
+    res.json(issueNativeSession(row.userId));
+  });
   app.get("/api/auth/charter", (_req, res) =>
     res.json({
       version: charterVersion,
@@ -971,6 +1156,91 @@ export function createApp(options: AppOptions = {}) {
         contact: profile.contact,
       },
     });
+  });
+  function nativeUser(userId: string): User {
+    const user = store.get<User>(
+      `SELECT ${userSelect},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+       FROM users u WHERE u.id=?`,
+      userId,
+    );
+    if (!user) throw new HttpError(401, "Аккаунт не найден.");
+    return {
+      ...user,
+      verified: Boolean(user.verified),
+      isOperator: Boolean(user.isOperator),
+      charterAccepted: hasAcceptedCharter(user.id),
+    };
+  }
+  function issueNativeSession(userId: string) {
+    const restriction = store.get<{ reason: string }>(
+      "SELECT reason FROM account_restrictions WHERE userId=?", userId,
+    );
+    if (restriction)
+      throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+    return { user: nativeUser(userId), ...createNativeSession(store, userId) };
+  }
+  app.get("/api/auth/native/providers", (_req, res) => {
+    res.json({ emailPassword: true, google: !!(googleClientId && googleClientSecret), telegram: !!(telegramBotToken && telegramBotUsername && options.telegramWebhookSecret) });
+  });
+  app.post("/api/auth/native/login", authLimiter, async (req, res) => {
+    const input = z.object({
+      email: z.email().max(254).transform((value) => value.toLowerCase()),
+      password: z.string().min(1).max(128),
+    }).strict().parse(req.body);
+    const user = store.get<User & { password: string }>(
+      "SELECT * FROM users WHERE email=?", input.email,
+    );
+    res.locals.logUserId = user?.id;
+    const valid = await passwordMatches(
+      input.password,
+      user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`,
+    );
+    if (!user || !valid) throw new HttpError(401, "Неверный email или пароль.");
+    res.json(issueNativeSession(user.id));
+  });
+  app.post("/api/auth/native/register", authLimiter, async (req, res) => {
+    const input = z.object({
+      name: text(2, 80),
+      email: z.email().max(254).transform((value) => value.toLowerCase()),
+      password: z.string().min(10).max(128),
+      city: city.default(DEFAULT_CITY),
+      role: z.enum(["customer", "provider"]).default("customer"),
+      contact: text(0, 150).default(""),
+    }).strict().parse(req.body);
+    if (store.get("SELECT id FROM users WHERE email=?", input.email))
+      throw new HttpError(409, "Этот email уже зарегистрирован.");
+    const id = randomUUID();
+    const password = await passwordHash(input.password);
+    store.transaction(() => {
+      store.run(
+        "INSERT INTO users (id,name,email,password,city,role,contact,rating,createdAt) VALUES (?,?,?,?,?,?,?,0,?)",
+        id, input.name, input.email, password, input.city, input.role, input.contact, now(),
+      );
+    });
+    res.status(201).json(issueNativeSession(id));
+  });
+  app.post("/api/auth/native/refresh", authLimiter, (req, res) => {
+    const input = z.object({ refreshToken: z.string().min(32).max(128) }).strict().parse(req.body);
+    const rotated = rotateNativeRefreshToken(store, input.refreshToken);
+    if (!rotated) throw new HttpError(401, "Сеанс истёк. Войдите снова.");
+    const restriction = store.get<{ reason: string }>(
+      "SELECT reason FROM account_restrictions WHERE userId=?", rotated.userId,
+    );
+    if (restriction) {
+      revokeNativeSession(store, rotated.refreshToken);
+      throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+    }
+    res.json({ ...rotated, user: nativeUser(rotated.userId) });
+  });
+  app.get("/api/auth/native/me", requireAuthenticated, (req: AuthRequest, res) => {
+    res.json({ user: req.user });
+  });
+  app.post("/api/auth/native/logout", (req: AuthRequest, res) => {
+    const input = z.object({ refreshToken: z.string().min(32).max(128).optional() }).strict().parse(req.body ?? {});
+    if (input.refreshToken) revokeNativeSession(store, input.refreshToken);
+    const authorization = req.get("authorization") ?? "";
+    if (authorization.startsWith("Bearer ")) revokeNativeSession(store, authorization.slice(7));
+    res.json({ ok: true });
   });
   app.post("/api/auth/register", authLimiter, async (req, res) => {
     const input = z
