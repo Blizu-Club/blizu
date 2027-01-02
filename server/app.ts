@@ -656,7 +656,7 @@ export function createApp(options: AppOptions = {}) {
     await linkTelegramChatOnLogin(store, telegramBotToken, userId, identity.id, identity.username);
   }
   // Both Telegram logins end here, so the same Telegram account always opens the same Blizu account.
-  async function signInWithTelegram(res: Response, identity: TelegramIdentity) {
+  async function signInWithTelegram(res: Response, identity: TelegramIdentity, native = false) {
     const linked = store.get<{ userId: string }>(
       "SELECT userId FROM auth_identities WHERE provider='telegram' AND providerUserId=?",
       identity.id,
@@ -665,6 +665,7 @@ export function createApp(options: AppOptions = {}) {
       void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
       const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
       if (restriction) {
+        if (native) throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
         const reason = startAppealSession(res, linked.userId);
         const appeal = store.get<{ status: string; resolution: string; updatedAt: string }>(
           "SELECT status,resolution,updatedAt FROM reports WHERE reporterId=? AND targetType='user' AND targetId=? AND category='appeal' ORDER BY createdAt DESC LIMIT 1",
@@ -672,7 +673,7 @@ export function createApp(options: AppOptions = {}) {
         );
         return { blocked: true, reason, appeal };
       }
-      return { user: startSession(res, linked.userId) };
+      return native ? issueNativeSession(linked.userId) : { user: startSession(res, linked.userId) };
     }
     const email = "telegram-" + identity.id + "@telegram.blizu.invalid";
     const existingEmail = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", email);
@@ -683,26 +684,33 @@ export function createApp(options: AppOptions = {}) {
     store.transaction(() => {
       store.run(
         "INSERT INTO users (id,name,email,password,city,role,contact,rating,verified,createdAt) VALUES (?,?,?,?,?,?,?,0,?,?)",
-        id,
-        identity.name || "Пользователь Telegram",
-        email,
-        password,
-        DEFAULT_CITY,
-        "customer",
-        "",
-        1,
-        now(),
+        id, identity.name || "Пользователь Telegram", email, password, DEFAULT_CITY, "customer", "", 1, now(),
       );
       store.run(
         "INSERT INTO auth_identities (provider,providerUserId,userId,createdAt) VALUES ('telegram',?,?,?)",
-        identity.id,
-        id,
-        now(),
+        identity.id, id, now(),
       );
     });
     void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
-    return { user: startSession(res, id) };
+    return native ? issueNativeSession(id) : { user: startSession(res, id) };
   }
+  app.post("/api/auth/native/telegram/prepare", authLimiter, (req, res) => {
+    if (!telegramBotToken || !telegramBotUsername || !options.telegramWebhookSecret)
+      throw new HttpError(503, "Вход через Telegram временно не настроен.");
+    const state = randomBytes(32).toString("base64url");
+    const botUrl = createTelegramLoginUrl(store, telegramBotUsername, state);
+    res.json({ state, botUrl, expiresInSeconds: 600 });
+  });
+  app.post("/api/auth/native/telegram/finish", authLimiter, async (req, res) => {
+    const input = z.object({
+      state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      code: z.string().regex(/^\\d{6}$/),
+    }).strict().parse(req.body);
+    const confirmed = takeTelegramLoginByCode(store, input.code, input.state);
+    if (!confirmed) throw new HttpError(401, "Код не подошёл или устарел. Начните вход заново.");
+    const result = await signInWithTelegram(res, confirmed.identity, true);
+    res.json(result);
+  });
   const telegramLoginToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
   const telegramLoginExpired = "Ссылка для входа устарела или уже использована. Начните вход заново.";
   app.post("/api/auth/telegram/app/preview", authLimiter, (req: AuthRequest, res) => {
