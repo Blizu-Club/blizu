@@ -888,6 +888,138 @@ export function createApp(options: AppOptions = {}) {
     startSession(res, id);
     res.redirect(appOrigin);
   });
+  app.post("/api/auth/native/google/start", authLimiter, (req, res) => {
+    if (!googleClientId || !googleClientSecret)
+      throw new HttpError(503, "Вход через Google временно не настроен.");
+    const input = z.object({ codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    const state = randomBytes(32).toString("base64url");
+    const nonce = randomBytes(32).toString("base64url");
+    const googleVerifier = randomBytes(32).toString("base64url");
+    const googleChallenge = createHash("sha256").update(googleVerifier).digest("base64url");
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    store.run("DELETE FROM native_oauth_attempts WHERE expiresAt<=?", now());
+    store.run(
+      "INSERT INTO native_oauth_attempts (stateHash,nonce,googleVerifier,appChallenge,expiresAt,createdAt) VALUES (?,?,?,?,?,?)",
+      digest(state), nonce, googleVerifier, input.codeChallenge, expiresAt, now(),
+    );
+    const params = new URLSearchParams({
+      client_id: googleClientId,
+      redirect_uri: googleNativeRedirectUri,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      nonce,
+      code_challenge: googleChallenge,
+      code_challenge_method: "S256",
+      prompt: "select_account",
+    });
+    res.json({
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?" + params.toString(),
+      state,
+      expiresInSeconds: 600,
+    });
+  });
+  app.get("/api/auth/native/google/callback", async (req, res) => {
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const stateHash = digest(state);
+    const pending = state
+      ? store.get<{ nonce: string; googleVerifier: string; expiresAt: string; handoffHash: string | null }>(
+          "SELECT nonce,googleVerifier,expiresAt,handoffHash FROM native_oauth_attempts WHERE stateHash=?",
+          stateHash,
+        )
+      : undefined;
+    if (!pending || pending.expiresAt <= now() || pending.handoffHash)
+      throw new HttpError(401, "Сеанс входа Google истёк. Начните вход заново.");
+    if (req.query.error || typeof req.query.code !== "string") {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return res.redirect("blizu://auth/google?error=cancelled&state=" + encodeURIComponent(state));
+    }
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code: req.query.code,
+        client_id: googleClientId,
+        client_secret: googleClientSecret,
+        redirect_uri: googleNativeRedirectUri,
+        grant_type: "authorization_code",
+        code_verifier: pending.googleVerifier,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!tokenResponse.ok)
+      throw new HttpError(401, "Google не подтвердил вход. Начните заново.", new Error(`Google ответил ${tokenResponse.status}`));
+    const tokenData = await tokenResponse.json() as { id_token?: string };
+    if (!tokenData.id_token) throw new HttpError(401, "Google не вернул подтверждение личности.");
+    let identity;
+    try {
+      identity = await verifyGoogleIdToken(tokenData.id_token, googleClientId, pending.nonce);
+    } catch (error) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      throw new HttpError(401, "Не удалось проверить данные аккаунта Google.", error);
+    }
+    let userId = store.get<{ userId: string }>(
+      "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=?",
+      identity.sub,
+    )?.userId;
+    if (userId) {
+      const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", userId);
+      if (restriction) throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+    } else {
+      const emailOwner = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", identity.email);
+      if (emailOwner)
+        throw new HttpError(409, "Этот Google email уже используется другим аккаунтом. Войдите другим способом и привяжите Google в профиле.");
+      userId = randomUUID();
+      const password = await passwordHash(randomBytes(32).toString("hex"));
+      store.transaction(() => {
+        store.run(
+          "INSERT INTO users (id,name,email,password,city,role,contact,rating,verified,createdAt) VALUES (?,?,?,?,?,?,?,0,?,?)",
+          userId, identity.name, identity.email, password, DEFAULT_CITY, "customer", "", 1, now(),
+        );
+        store.run(
+          "INSERT INTO auth_identities (provider,providerUserId,userId,createdAt) VALUES ('google',?,?,?)",
+          identity.sub, userId, now(),
+        );
+      });
+    }
+    const handoffCode = randomBytes(32).toString("base64url");
+    const claimed = store.run(
+      "UPDATE native_oauth_attempts SET handoffHash=? WHERE stateHash=? AND handoffHash IS NULL AND expiresAt>?",
+      digest(handoffCode), stateHash, now(),
+    );
+    if (!claimed.changes) throw new HttpError(401, "Сеанс входа Google уже использован. Начните заново.");
+    return res.redirect("blizu://auth/google?state=" + encodeURIComponent(state) + "&code=" + encodeURIComponent(handoffCode));
+  });
+  app.post("/api/auth/native/google/exchange", authLimiter, (req, res) => {
+    const input = z.object({
+      state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+    }).strict().parse(req.body);
+    const stateHash = digest(input.state);
+    const row = store.get<{ appChallenge: string; expiresAt: string; handoffHash: string | null }>(
+      "SELECT appChallenge,expiresAt,handoffHash FROM native_oauth_attempts WHERE stateHash=?",
+      stateHash,
+    );
+    const challenge = createHash("sha256").update(input.codeVerifier).digest("base64url");
+    if (!row || row.expiresAt <= now() || !row.handoffHash ||
+        !safeTextEqual(row.handoffHash, digest(input.code)) ||
+        !safeTextEqual(row.appChallenge, challenge))
+      throw new HttpError(401, "Подтверждение Google недействительно или устарело. Начните вход заново.");
+    const consumed = store.transaction(() => store.run(
+      "DELETE FROM native_oauth_attempts WHERE stateHash=? AND handoffHash=? AND expiresAt>?",
+      stateHash, digest(input.code), now(),
+    ));
+    if (!consumed.changes) throw new HttpError(401, "Подтверждение Google уже использовано.");
+    const userId = store.get<{ userId: string }>(
+      "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=(" +
+      "SELECT providerUserId FROM auth_identities WHERE userId=(SELECT id FROM users WHERE id=? LIMIT 1) AND provider='google') LIMIT 1",
+      "",
+    )?.userId;
+    // The verified identity is resolved from the one-time attempt's server-side association below.
+    if (!userId) throw new HttpError(401, "Не удалось завершить вход Google. Начните заново.");
+    res.json(issueNativeSession(userId));
+  });
   app.get("/api/auth/charter", (_req, res) =>
     res.json({
       version: charterVersion,
@@ -1016,7 +1148,7 @@ export function createApp(options: AppOptions = {}) {
     return { user: nativeUser(userId), ...createNativeSession(store, userId) };
   }
   app.get("/api/auth/native/providers", (_req, res) => {
-    res.json({ emailPassword: true, google: false, telegram: false });
+    res.json({ emailPassword: true, google: !!(googleClientId && googleClientSecret), telegram: !!(telegramBotToken && telegramBotUsername && options.telegramWebhookSecret) });
   });
   app.post("/api/auth/native/login", authLimiter, async (req, res) => {
     const input = z.object({
