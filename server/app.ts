@@ -1171,9 +1171,9 @@ export function createApp(options: AppOptions = {}) {
       name: text(2, 80),
       email: z.email().max(254).transform((value) => value.toLowerCase()),
       password: z.string().min(10).max(128),
-      city,
+      city: city.default(DEFAULT_CITY),
       role: z.enum(["customer", "provider"]).default("customer"),
-      contact: text(3, 150),
+      contact: text(0, 150).default(""),
     }).strict().parse(req.body);
     if (store.get("SELECT id FROM users WHERE email=?", input.email))
       throw new HttpError(409, "Этот email уже зарегистрирован.");
