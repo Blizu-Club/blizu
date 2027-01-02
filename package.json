@@ -23,7 +23,8 @@
     "operator:revoke": "tsx --env-file-if-exists=.env server/operator-account.ts revoke",
     "import:telegram": "tsx server/import-telegram.ts",
     "check:webview": "node scripts/check-webview.mjs",
-    "make:icons": "node scripts/make-icons.mjs"
+    "make:icons": "node scripts/make-icons.mjs",
+    "test:native-auth": "tsx --test server/native-auth.test.ts"
   },
   "dependencies": {
     "@orama/stemmers": "3.1.18",
