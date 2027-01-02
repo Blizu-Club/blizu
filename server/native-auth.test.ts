@@ -75,12 +75,11 @@ test("native registration creates a user and logout revokes its token family", a
       name: "Native Test",
       email: "native@example.test",
       password: "a-strong-password",
-      city: "Будва",
-      role: "customer",
-      contact: "Telegram @native_test",
     }).expect(201);
     const { accessToken, refreshToken, user } = registered.body;
     assert.equal(user.email, "native@example.test");
+    assert.equal(typeof user.city, "string");
+    assert.equal(user.contact, "");
     await request(f.app).post("/api/auth/native/logout")
       .set("Authorization", `Bearer ${accessToken}`)
       .send({ refreshToken }).expect(200);
