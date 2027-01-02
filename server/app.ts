@@ -952,19 +952,26 @@ export function createApp(options: AppOptions = {}) {
       store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
       return nativeGoogleError("cancelled");
     }
-    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code: req.query.code,
-        client_id: googleClientId,
-        client_secret: googleClientSecret,
-        redirect_uri: googleNativeRedirectUri,
-        grant_type: "authorization_code",
-        code_verifier: pending.googleVerifier,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
+    let tokenResponse: Response;
+    try {
+      const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          code: req.query.code,
+          client_id: googleClientId,
+          client_secret: googleClientSecret,
+          redirect_uri: googleNativeRedirectUri,
+          grant_type: "authorization_code",
+          code_verifier: pending.googleVerifier,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+  
+    } catch (error) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("google_unavailable");
+    }
     if (!tokenResponse.ok) {
       store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
       return nativeGoogleError("google_rejected");
