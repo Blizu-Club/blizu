@@ -1055,7 +1055,7 @@ export function createApp(options: AppOptions = {}) {
     }
     res.json({ ...rotated, user: nativeUser(rotated.userId) });
   });
-  app.get("/api/auth/native/me", requireUser, (req: AuthRequest, res) => {
+  app.get("/api/auth/native/me", requireAuthenticated, (req: AuthRequest, res) => {
     res.json({ user: req.user });
   });
   app.post("/api/auth/native/logout", (req: AuthRequest, res) => {
