@@ -54,6 +54,7 @@ const { app, store, checkStaleOrders } = createApp({
   googleClientId: process.env.GOOGLE_CLIENT_ID,
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
   googleRedirectUri: process.env.GOOGLE_REDIRECT_URI || undefined,
+  googleNativeRedirectUri: process.env.GOOGLE_NATIVE_REDIRECT_URI || undefined,
 });
 if (
   process.env.ADMIN_EMAIL &&
