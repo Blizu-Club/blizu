@@ -320,6 +320,7 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
       await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
       res.json({ ok: true });
     } catch (error) {
+      console.error("[PM-105] Profile deletion failed:", error);
       next(error);
     }
   });
