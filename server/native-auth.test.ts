@@ -15,7 +15,7 @@ function fixture() {
   });
   return {
     ...result,
-    cleanup: () => { store.close(); rmSync(dir, { recursive: true, force: true }); },
+    cleanup: async () => { await new Promise((resolve) => setImmediate(resolve)); store.close(); rmSync(dir, { recursive: true, force: true }); },
   };
 }
 
@@ -46,7 +46,7 @@ test("native email login issues bearer tokens, refresh rotates once, and replay 
     await request(f.app).get("/api/auth/native/me")
       .set("Authorization", `Bearer ${rotated.body.accessToken}`).expect(401);
   } finally {
-    f.cleanup();
+    await f.cleanup();
   }
 });
 
@@ -71,7 +71,7 @@ test("native registration creates a user and logout revokes its token family", a
     await request(f.app).post("/api/auth/native/refresh")
       .send({ refreshToken }).expect(401);
   } finally {
-    f.cleanup();
+    await f.cleanup();
   }
 });
 
@@ -87,6 +87,6 @@ test("native authentication keeps blocked accounts blocked", async () => {
       password: "demo-blizu-2026",
     }).expect(403);
   } finally {
-    f.cleanup();
+    await f.cleanup();
   }
 });
