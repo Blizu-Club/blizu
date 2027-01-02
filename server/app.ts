@@ -372,6 +372,13 @@ export function createApp(options: AppOptions = {}) {
     limit: 30,
     message: { error: "Слишком много попыток. Попробуйте через 15 минут." },
   });
+  const nativeTelegramPollLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 150,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Слишком много проверок Telegram. Начните вход заново." },
+  });
   const emailCodeLimiter = rateLimit({
     windowMs: 15 * 60_000,
     limit: 5,
@@ -705,7 +712,7 @@ export function createApp(options: AppOptions = {}) {
     const botUrl = createTelegramLoginUrl(store, telegramBotUsername, state);
     res.json({ state, botUrl, expiresInSeconds: 600 });
   });
-  app.post("/api/auth/native/telegram/status", authLimiter, (req, res) => {
+  app.post("/api/auth/native/telegram/status", nativeTelegramPollLimiter, (req, res) => {
     const input = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
     res.json({ confirmed: isTelegramLoginConfirmed(store, input.state) });
   });
