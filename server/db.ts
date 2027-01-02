@@ -60,6 +60,16 @@ export class Store {
         createdAt TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS oauth_states_expiry ON oauth_states(expiresAt);
+      CREATE TABLE IF NOT EXISTS native_oauth_attempts (
+        stateHash TEXT PRIMARY KEY,
+        nonce TEXT NOT NULL,
+        googleVerifier TEXT NOT NULL,
+        appChallenge TEXT NOT NULL,
+        handoffHash TEXT,
+        expiresAt TEXT NOT NULL,
+        createdAt TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS native_oauth_attempts_expiry ON native_oauth_attempts(expiresAt);
       CREATE INDEX IF NOT EXISTS email_login_codes_expiry ON email_login_codes(expiresAt);
       CREATE INDEX IF NOT EXISTS charter_acceptances_version ON charter_acceptances(version);
       CREATE TABLE IF NOT EXISTS listings (
