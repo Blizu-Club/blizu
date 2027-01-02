@@ -19,6 +19,16 @@ function fixture(requireCharter = false) {
   };
 }
 
+test("native provider capabilities do not advertise unfinished social login", async () => {
+  const f = fixture();
+  try {
+    const providers = await request(f.app).get("/api/auth/native/providers").expect(200);
+    assert.deepEqual(providers.body, { emailPassword: true, google: false, telegram: false });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("native email login issues bearer tokens, refresh rotates once, and replay revokes the family", async () => {
   const f = fixture();
   try {
