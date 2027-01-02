@@ -37,6 +37,7 @@ import {
   type Incident,
 } from "../shared/types.js";
 import { Store, now, seedDemo, seedDemoOperator } from "./db.js";
+import { createNativeSession, findNativeAccessUserId, revokeNativeSession, rotateNativeRefreshToken } from "./native-auth.js";
 import { seedDemoCatalog } from "./demo-catalog.js";
 import { HttpError } from "./errors.js";
 export { HttpError } from "./errors.js";
@@ -298,26 +299,36 @@ export function createApp(options: AppOptions = {}) {
       charterVersion,
     );
   app.use("/api", (req: AuthRequest, _res, next) => {
-    const token = req.cookies.blizu_session;
-    if (typeof token === "string") {
-      const user = store.get<User>(
-        `SELECT ${userSelect
-          .split(",")
-          .map((c) => `u.${c}`)
-          .join(
-            ",",
-          )},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator FROM sessions s JOIN users u ON u.id=s.userId WHERE s.token=? AND s.expiresAt>? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
-        digest(token),
-        now(),
-      );
-      if (user)
-        req.user = {
-          ...user,
-          verified: Boolean(user.verified),
-          isOperator: Boolean(user.isOperator),
-          charterAccepted: hasAcceptedCharter(user.id),
-        };
-    }
+    const cookieToken = req.cookies.blizu_session;
+    const authorization = req.get("authorization") ?? "";
+    const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    const nativeUserId = typeof cookieToken !== "string" && bearerToken
+      ? findNativeAccessUserId(store, bearerToken)
+      : null;
+    const user = typeof cookieToken === "string"
+      ? store.get<User>(
+          `SELECT ${userSelect
+            .split(",")
+            .map((c) => `u.${c}`)
+            .join(",")},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+           FROM sessions s JOIN users u ON u.id=s.userId
+           WHERE s.token=? AND s.expiresAt>? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
+          digest(cookieToken), now(),
+        )
+      : nativeUserId
+        ? store.get<User>(
+            `SELECT ${userSelect},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+             FROM users u WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.userId=u.id)`,
+            nativeUserId,
+          )
+        : undefined;
+    if (user)
+      req.user = {
+        ...user,
+        verified: Boolean(user.verified),
+        isOperator: Boolean(user.isOperator),
+        charterAccepted: hasAcceptedCharter(user.id),
+      };
     next();
   });
   const requireAuthenticated = (req: AuthRequest, _res: Response, next: NextFunction) =>
@@ -971,6 +982,88 @@ export function createApp(options: AppOptions = {}) {
         contact: profile.contact,
       },
     });
+  });
+  function nativeUser(userId: string): User {
+    const user = store.get<User>(
+      `SELECT ${userSelect},(SELECT COUNT(*) FROM order_reviews r WHERE r.revieweeId=u.id) reviewCount,${operatorAccessSql("u")} isOperator
+       FROM users u WHERE u.id=?`,
+      userId,
+    );
+    if (!user) throw new HttpError(401, "Аккаунт не найден.");
+    return {
+      ...user,
+      verified: Boolean(user.verified),
+      isOperator: Boolean(user.isOperator),
+      charterAccepted: hasAcceptedCharter(user.id),
+    };
+  }
+  function issueNativeSession(userId: string) {
+    const restriction = store.get<{ reason: string }>(
+      "SELECT reason FROM account_restrictions WHERE userId=?", userId,
+    );
+    if (restriction)
+      throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+    return { user: nativeUser(userId), ...createNativeSession(store, userId) };
+  }
+  app.post("/api/auth/native/login", authLimiter, async (req, res) => {
+    const input = z.object({
+      email: z.email().max(254).transform((value) => value.toLowerCase()),
+      password: z.string().min(1).max(128),
+    }).strict().parse(req.body);
+    const user = store.get<User & { password: string }>(
+      "SELECT * FROM users WHERE email=?", input.email,
+    );
+    res.locals.logUserId = user?.id;
+    const valid = await passwordMatches(
+      input.password,
+      user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`,
+    );
+    if (!user || !valid) throw new HttpError(401, "Неверный email или пароль.");
+    res.json(issueNativeSession(user.id));
+  });
+  app.post("/api/auth/native/register", authLimiter, async (req, res) => {
+    const input = z.object({
+      name: text(2, 80),
+      email: z.email().max(254).transform((value) => value.toLowerCase()),
+      password: z.string().min(10).max(128),
+      city,
+      role: z.enum(["customer", "provider"]).default("customer"),
+      contact: text(3, 150),
+    }).strict().parse(req.body);
+    if (store.get("SELECT id FROM users WHERE email=?", input.email))
+      throw new HttpError(409, "Этот email уже зарегистрирован.");
+    const id = randomUUID();
+    const password = await passwordHash(input.password);
+    store.transaction(() => {
+      store.run(
+        "INSERT INTO users (id,name,email,password,city,role,contact,rating,createdAt) VALUES (?,?,?,?,?,?,?,0,?)",
+        id, input.name, input.email, password, input.city, input.role, input.contact, now(),
+      );
+    });
+    res.status(201).json(issueNativeSession(id));
+  });
+  app.post("/api/auth/native/refresh", authLimiter, (req, res) => {
+    const input = z.object({ refreshToken: z.string().min(32).max(128) }).strict().parse(req.body);
+    const rotated = rotateNativeRefreshToken(store, input.refreshToken);
+    if (!rotated) throw new HttpError(401, "Сеанс истёк. Войдите снова.");
+    const restriction = store.get<{ reason: string }>(
+      "SELECT reason FROM account_restrictions WHERE userId=?", rotated.userId,
+    );
+    if (restriction) {
+      revokeNativeSession(store, rotated.refreshToken);
+      throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+    }
+    res.json({ ...rotated, user: nativeUser(rotated.userId) });
+  });
+  app.get("/api/auth/native/me", requireUser, (req: AuthRequest, res) => {
+    res.json({ user: req.user });
+  });
+  app.post("/api/auth/native/logout", (req: AuthRequest, res) => {
+    const input = z.object({ refreshToken: z.string().min(32).max(128).optional() }).strict().parse(req.body ?? {});
+    if (input.refreshToken) revokeNativeSession(store, input.refreshToken);
+    const authorization = req.get("authorization") ?? "";
+    if (authorization.startsWith("Bearer ")) revokeNativeSession(store, authorization.slice(7));
+    res.json({ ok: true });
   });
   app.post("/api/auth/register", authLimiter, async (req, res) => {
     const input = z
