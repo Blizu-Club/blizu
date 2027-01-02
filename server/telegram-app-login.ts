@@ -185,3 +185,28 @@ export function takeTelegramLoginByCode(store: Store, code: string, browserState
     return take(store, request, currentUserId);
   });
 }
+
+/**
+ * Native app polling uses the 256-bit state returned by /native/telegram/prepare.
+ * It is never included in the Telegram bot URL or message. Consumption is atomic.
+ */
+export function takeTelegramLoginByState(store: Store, browserState: string) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(browserState)) return null;
+  return store.transaction(() => {
+    const request = store.get<LoginRequest>(
+      `SELECT * FROM telegram_login_requests
+       WHERE browserHash=? AND telegramUserId IS NOT NULL AND expiresAt>?`,
+      hash(browserState), now(),
+    );
+    return request ? take(store, request) : null;
+  });
+}
+
+export function isTelegramLoginConfirmed(store: Store, browserState: string) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(browserState)) return false;
+  return !!store.get(
+    `SELECT startHash FROM telegram_login_requests
+     WHERE browserHash=? AND telegramUserId IS NOT NULL AND expiresAt>?`,
+    hash(browserState), now(),
+  );
+}
