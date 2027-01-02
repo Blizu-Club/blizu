@@ -1005,6 +1005,9 @@ export function createApp(options: AppOptions = {}) {
       throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
     return { user: nativeUser(userId), ...createNativeSession(store, userId) };
   }
+  app.get("/api/auth/native/providers", (_req, res) => {
+    res.json({ emailPassword: true, google: false, telegram: false });
+  });
   app.post("/api/auth/native/login", authLimiter, async (req, res) => {
     const input = z.object({
       email: z.email().max(254).transform((value) => value.toLowerCase()),
