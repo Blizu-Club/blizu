@@ -122,6 +122,33 @@ export class Store {
       CREATE INDEX IF NOT EXISTS requests_filter ON requests(status,city);
       CREATE INDEX IF NOT EXISTS orders_parties ON orders(customerId,providerId);
       CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expiresAt);
+      CREATE TABLE IF NOT EXISTS native_token_families (
+        id TEXT PRIMARY KEY,
+        userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        revokedAt TEXT,
+        createdAt TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS native_token_families_user ON native_token_families(userId);
+      CREATE TABLE IF NOT EXISTS native_access_tokens (
+        tokenHash TEXT PRIMARY KEY,
+        familyId TEXT NOT NULL REFERENCES native_token_families(id) ON DELETE CASCADE,
+        userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expiresAt TEXT NOT NULL,
+        createdAt TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS native_access_tokens_family ON native_access_tokens(familyId);
+      CREATE INDEX IF NOT EXISTS native_access_tokens_expiry ON native_access_tokens(expiresAt);
+      CREATE TABLE IF NOT EXISTS native_refresh_tokens (
+        tokenHash TEXT PRIMARY KEY,
+        familyId TEXT NOT NULL REFERENCES native_token_families(id) ON DELETE CASCADE,
+        userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expiresAt TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        usedAt TEXT,
+        revokedAt TEXT
+      );
+      CREATE INDEX IF NOT EXISTS native_refresh_tokens_family ON native_refresh_tokens(familyId);
+      CREATE INDEX IF NOT EXISTS native_refresh_tokens_expiry ON native_refresh_tokens(expiresAt);
     `);
     const requestColumns = this.db.prepare("PRAGMA table_info(requests)").all() as { name: string }[];
     if (!requestColumns.some((column) => column.name === "requestedPerformers"))
