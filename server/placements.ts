@@ -305,19 +305,23 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
     }));
   });
 
-  app.delete(`${base}/:id`, ...guard, async (req: AuthRequest, res) => {
-    const { reason } = z.object({
-      reason: z.string().trim().min(10, "Опишите причину: не менее 10 символов.").max(2000),
-    }).strict().parse(req.body);
-    const files = store.transaction(() => {
-      const placement = find(req.params.id);
-      const files = deleteProfile(store, placement.userId);
-      record(req, placement, "delete", reason);
-      return files;
-    });
-    await options.removeListingPhotos(files.photos);
-    await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
-    res.json({ ok: true });
+  app.delete(`${base}/:id`, ...guard, async (req: AuthRequest, res, next) => {
+    try {
+      const { reason } = z.object({
+        reason: z.string().trim().min(10, "Опишите причину: не менее 10 символов.").max(2000),
+      }).strict().parse(req.body);
+      const files = store.transaction(() => {
+        const placement = find(req.params.id);
+        const files = deleteProfile(store, placement.userId);
+        record(req, placement, "delete", reason);
+        return files;
+      });
+      await options.removeListingPhotos(files.photos);
+      await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
   });
 }
 
@@ -339,6 +343,8 @@ function deleteProfile(store: Store, userId: string) {
      JOIN conversations c ON c.id=m.conversationId WHERE c.customerId=?1 OR c.providerId=?1`, userId,
   ).map((row) => row.fileName);
   store.run("DELETE FROM conversations WHERE customerId=?1 OR providerId=?1", userId);
+  // The newer listing conversation tables do not cascade from listings/users.
+  store.run("DELETE FROM listing_conversations WHERE customerId=?1 OR providerId=?1", userId);
   store.run("DELETE FROM listing_moderation WHERE listingId IN (SELECT id FROM listings WHERE providerId=?)", userId);
   store.run("DELETE FROM reports WHERE reporterId=?", userId);
   store.run("DELETE FROM notifications WHERE userId=?", userId);
