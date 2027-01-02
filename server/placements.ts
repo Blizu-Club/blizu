@@ -320,7 +320,6 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
       await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
       res.json({ ok: true });
     } catch (error) {
-      console.error("[PM-105] Profile deletion failed:", error);
       next(error);
     }
   });
@@ -346,9 +345,9 @@ function deleteProfile(store: Store, userId: string) {
   ).flatMap((row) => JSON.parse(row.photos) as string[]);
   const attachments = store.all<{ fileName: string }>(
     `SELECT a.fileName FROM conversation_message_attachments a JOIN conversation_messages m ON m.id=a.messageId
-     JOIN conversations c ON c.id=m.conversationId WHERE c.customerId=?1 OR c.providerId=?1`, userId,
+     JOIN conversations c ON c.id=m.conversationId WHERE c.customerId=? OR c.providerId=?`, userId, userId,
   ).map((row) => row.fileName);
-  store.run("DELETE FROM conversations WHERE customerId=?1 OR providerId=?1", userId);
+  store.run("DELETE FROM conversations WHERE customerId=? OR providerId=?", userId, userId);
   // The newer listing conversation tables do not cascade from listings/users.
   store.run("DELETE FROM listing_conversations WHERE customerId=?1 OR providerId=?1", userId);
   store.run("DELETE FROM listing_moderation WHERE listingId IN (SELECT id FROM listings WHERE providerId=?)", userId);
