@@ -222,16 +222,27 @@ test("native Telegram handoff consumes the bot confirmation code and returns nat
     assert.equal(botUrl.hostname, "t.me");
     const startToken = botUrl.searchParams.get("start");
     assert.equal(typeof startToken, "string");
-    const confirmation = confirmTelegramLogin(f.store, startToken!, {
+    const pending = await request(f.app).post("/api/auth/native/telegram/status")
+      .send({ state: prepared.body.state }).expect(200);
+    assert.equal(pending.body.confirmed, false);
+    confirmTelegramLogin(f.store, startToken!, {
       id: "9988776655", name: "Native Telegram", username: "native_test",
     });
-    assert.ok(confirmation);
-    const finished = await request(f.app).post("/api/auth/native/telegram/finish")
-      .send({ state: prepared.body.state, code: confirmation!.code }).expect(200);
-    assert.equal(finished.body.user.name, "Native Telegram");
-    assert.equal(finished.body.tokenType, "Bearer");
-    await request(f.app).post("/api/auth/native/telegram/finish")
-      .send({ state: prepared.body.state, code: confirmation!.code }).expect(401);
+    const confirmed = await request(f.app).post("/api/auth/native/telegram/status")
+      .send({ state: prepared.body.state }).expect(200);
+    assert.equal(confirmed.body.confirmed, true);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    try {
+      const finished = await request(f.app).post("/api/auth/native/telegram/finish")
+        .send({ state: prepared.body.state }).expect(200);
+      assert.equal(finished.body.user.name, "Native Telegram");
+      assert.equal(finished.body.tokenType, "Bearer");
+      await request(f.app).post("/api/auth/native/telegram/finish")
+        .send({ state: prepared.body.state }).expect(401);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   } finally {
     await f.cleanup();
   }
