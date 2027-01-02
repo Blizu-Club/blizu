@@ -191,6 +191,7 @@ export type AppOptions = {
   googleClientId?: string;
   googleClientSecret?: string;
   googleRedirectUri?: string;
+  googleNativeRedirectUri?: string;
 };
 
 export async function passwordHash(password: string) {
@@ -226,6 +227,7 @@ export function createApp(options: AppOptions = {}) {
   const googleClientSecret = options.googleClientSecret ?? "";
   const appOrigin = options.origin ?? "http://localhost:5173";
   const googleRedirectUri = options.googleRedirectUri ?? (appOrigin + "/api/auth/google/callback");
+  const googleNativeRedirectUri = options.googleNativeRedirectUri ?? (appOrigin + "/api/auth/native/google/callback");
   const publicListings = deliveryEnabled
     ? VISIBLE_LISTING_SQL
     : `${VISIBLE_LISTING_SQL} AND NOT (l.id='l-delivery' AND u.id='demo-logistic')`;
