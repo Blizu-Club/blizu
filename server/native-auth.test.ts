@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { createApp } from "./app.js";
 import { Store } from "./db.js";
 
-function fixture() {
+function fixture(requireCharter = false) {
   const dir = mkdtempSync(join(tmpdir(), "blizu-native-auth-"));
   const store = new Store(":memory:");
   const result = createApp({
-    store, demo: true, dataDir: dir, origin: "https://blizu.test",
+    store, demo: true, requireCharter, dataDir: dir, origin: "https://blizu.test",
   });
   return {
     ...result,
@@ -86,6 +86,26 @@ test("native authentication keeps blocked accounts blocked", async () => {
       email: "provider@demo.blizu.local",
       password: "demo-blizu-2026",
     }).expect(403);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("native session can be restored before charter acceptance while protected actions remain gated", async () => {
+  const f = fixture(true);
+  try {
+    const login = await request(f.app).post("/api/auth/native/login").send({
+      email: "customer@demo.blizu.local",
+      password: "demo-blizu-2026",
+    }).expect(200);
+    const auth = { Authorization: `Bearer ${login.body.accessToken}` };
+    const restored = await request(f.app).get("/api/auth/native/me").set(auth).expect(200);
+    assert.equal(restored.body.user.charterAccepted, false);
+    await request(f.app).get("/api/profile").set(auth).expect(428);
+    const charter = await request(f.app).get("/api/auth/charter").expect(200);
+    await request(f.app).post("/api/auth/charter/accept").set(auth)
+      .send({ version: charter.body.version }).expect(200);
+    await request(f.app).get("/api/profile").set(auth).expect(200);
   } finally {
     await f.cleanup();
   }
