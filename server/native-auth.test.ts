@@ -79,8 +79,8 @@ test("native authentication keeps blocked accounts blocked", async () => {
   const f = fixture();
   try {
     f.store.run(
-      "INSERT INTO account_restrictions (userId,reason,createdAt) VALUES (?,?,?)",
-      "demo-provider", "test restriction", new Date().toISOString(),
+      "INSERT INTO account_restrictions (userId,operatorId,reason,createdAt) VALUES (?,?,?,?)",
+      "demo-provider", "demo-arbiter", "test restriction", new Date().toISOString(),
     );
     await request(f.app).post("/api/auth/native/login").send({
       email: "provider@demo.blizu.local",
