@@ -171,15 +171,17 @@ export function takeTelegramLoginByLink(store: Store, linkToken: string, current
 
 export function takeTelegramLoginByCode(store: Store, code: string, browserState: unknown, currentUserId?: string) {
   if (typeof browserState !== "string" || !browserState) return null;
-  const request = store.get<LoginRequest>(
-    `SELECT * FROM telegram_login_requests
-     WHERE browserHash=? AND telegramUserId IS NOT NULL AND attempts<? AND expiresAt>?`,
-    hash(browserState), MAX_CODE_ATTEMPTS, now(),
-  );
-  if (!request) return null;
-  if (request.codeHash !== hash(code)) {
-    store.run("UPDATE telegram_login_requests SET attempts=attempts+1 WHERE startHash=?", request.startHash);
-    return null;
-  }
-  return take(store, request, currentUserId);
+  return store.transaction(() => {
+    const request = store.get<LoginRequest>(
+      `SELECT * FROM telegram_login_requests
+       WHERE browserHash=? AND telegramUserId IS NOT NULL AND attempts<? AND expiresAt>?`,
+      hash(browserState), MAX_CODE_ATTEMPTS, now(),
+    );
+    if (!request) return null;
+    if (request.codeHash !== hash(code)) {
+      store.run("UPDATE telegram_login_requests SET attempts=attempts+1 WHERE startHash=?", request.startHash);
+      return null;
+    }
+    return take(store, request, currentUserId);
+  });
 }
