@@ -836,7 +836,7 @@ export function createApp(options: AppOptions = {}) {
     try {
       identity = await verifyGoogleIdToken(tokenData.id_token, googleClientId, pending.nonce);
     } catch (error) {
-      throw new HttpError(401, "Не удалось проверить данные аккаунта Google.", error);
+      return nativeGoogleError("verification");
     }
     const linked = store.get<{ userId: string }>(
       "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=?",
@@ -933,6 +933,10 @@ export function createApp(options: AppOptions = {}) {
   });
   app.get("/api/auth/native/google/callback", async (req, res) => {
     const state = typeof req.query.state === "string" ? req.query.state : "";
+    if (!/^[A-Za-z0-9_-]{43}$/.test(state))
+      throw new HttpError(400, "Проверка входа Google не пройдена. Начните заново.");
+    const nativeGoogleError = (code: string) =>
+      res.redirect("blizu://auth/google?state=" + encodeURIComponent(state) + "&error=" + encodeURIComponent(code));
     const stateHash = digest(state);
     const pending = state
       ? store.get<{ nonce: string; googleVerifier: string; expiresAt: string; handoffHash: string | null }>(
@@ -940,11 +944,13 @@ export function createApp(options: AppOptions = {}) {
           stateHash,
         )
       : undefined;
-    if (!pending || pending.expiresAt <= now() || pending.handoffHash)
-      throw new HttpError(401, "Сеанс входа Google истёк. Начните вход заново.");
+    if (!pending || pending.expiresAt <= now() || pending.handoffHash) {
+      if (pending) store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("expired");
+    }
     if (req.query.error || typeof req.query.code !== "string") {
       store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
-      return res.redirect("blizu://auth/google?error=cancelled&state=" + encodeURIComponent(state));
+      return nativeGoogleError("cancelled");
     }
     const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
@@ -959,10 +965,15 @@ export function createApp(options: AppOptions = {}) {
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (!tokenResponse.ok)
-      throw new HttpError(401, "Google не подтвердил вход. Начните заново.", new Error(`Google ответил ${tokenResponse.status}`));
+    if (!tokenResponse.ok) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("google_rejected");
+    }
     const tokenData = await tokenResponse.json() as { id_token?: string };
-    if (!tokenData.id_token) throw new HttpError(401, "Google не вернул подтверждение личности.");
+    if (!tokenData.id_token) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+      return nativeGoogleError("verification");
+    }
     let identity;
     try {
       identity = await verifyGoogleIdToken(tokenData.id_token, googleClientId, pending.nonce);
@@ -976,11 +987,16 @@ export function createApp(options: AppOptions = {}) {
     )?.userId;
     if (userId) {
       const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", userId);
-      if (restriction) throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
+      if (restriction) {
+        store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+        return nativeGoogleError("account_blocked");
+      }
     } else {
       const emailOwner = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", identity.email);
-      if (emailOwner)
-        throw new HttpError(409, "Этот Google email уже используется другим аккаунтом. Войдите другим способом и привяжите Google в профиле.");
+      if (emailOwner) {
+        store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+        return nativeGoogleError("account_conflict");
+      }
       const newUserId = randomUUID();
       userId = newUserId;
       const password = await passwordHash(randomBytes(32).toString("hex"));
