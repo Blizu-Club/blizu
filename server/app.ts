@@ -988,7 +988,7 @@ export function createApp(options: AppOptions = {}) {
       identity = await verifyGoogleIdToken(tokenData.id_token, googleClientId, pending.nonce);
     } catch (error) {
       store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
-      throw new HttpError(401, "Не удалось проверить данные аккаунта Google.", error);
+      return nativeGoogleError("verification");
     }
     let userId = store.get<{ userId: string }>(
       "SELECT userId FROM auth_identities WHERE provider='google' AND providerUserId=?",
