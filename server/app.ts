@@ -944,10 +944,12 @@ export function createApp(options: AppOptions = {}) {
           stateHash,
         )
       : undefined;
-    if (!pending || pending.expiresAt <= now() || pending.handoffHash) {
-      if (pending) store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
+    if (!pending) return nativeGoogleError("expired");
+    if (pending.expiresAt <= now()) {
+      store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
       return nativeGoogleError("expired");
     }
+    if (pending.handoffHash) return nativeGoogleError("already_completed");
     if (req.query.error || typeof req.query.code !== "string") {
       store.run("DELETE FROM native_oauth_attempts WHERE stateHash=?", stateHash);
       return nativeGoogleError("cancelled");
