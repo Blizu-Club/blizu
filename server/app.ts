@@ -64,6 +64,8 @@ import {
   previewTelegramLogin,
   takeTelegramLoginByCode,
   takeTelegramLoginByLink,
+  takeTelegramLoginByState,
+  isTelegramLoginConfirmed,
 } from "./telegram-app-login.js";
 import { safeTextEqual, verifyGoogleIdToken, verifyTelegramLoginData, type TelegramIdentity } from "./social-auth.js";
 import { registerClientErrors, registerRequestLog } from "./request-log.js";
@@ -703,13 +705,14 @@ export function createApp(options: AppOptions = {}) {
     const botUrl = createTelegramLoginUrl(store, telegramBotUsername, state);
     res.json({ state, botUrl, expiresInSeconds: 600 });
   });
+  app.post("/api/auth/native/telegram/status", authLimiter, (req, res) => {
+    const input = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    res.json({ confirmed: isTelegramLoginConfirmed(store, input.state) });
+  });
   app.post("/api/auth/native/telegram/finish", authLimiter, async (req, res) => {
-    const input = z.object({
-      state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-      code: z.string().regex(/^\\d{6}$/),
-    }).strict().parse(req.body);
-    const confirmed = takeTelegramLoginByCode(store, input.code, input.state);
-    if (!confirmed) throw new HttpError(401, "Код не подошёл или устарел. Начните вход заново.");
+    const input = z.object({ state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
+    const confirmed = takeTelegramLoginByState(store, input.state);
+    if (!confirmed) throw new HttpError(401, "Подтверждение Telegram не найдено, истекло или уже использовано.");
     const result = await signInWithTelegram(res, confirmed.identity, true);
     res.json(result);
   });
