@@ -66,6 +66,7 @@ export class Store {
         googleVerifier TEXT NOT NULL,
         appChallenge TEXT NOT NULL,
         handoffHash TEXT,
+        userId TEXT REFERENCES users(id) ON DELETE CASCADE,
         expiresAt TEXT NOT NULL,
         createdAt TEXT NOT NULL
       );
