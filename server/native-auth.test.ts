@@ -214,7 +214,7 @@ test("native Google callback verifies identity and exchanges a one-time PKCE han
   }
 });
 
-test("native Telegram handoff consumes the bot confirmation code and returns native tokens", async () => {
+test("native Telegram state polling completes a one-time bot-confirmed handoff", async () => {
   const f = fixture(false, true);
   try {
     const prepared = await request(f.app).post("/api/auth/native/telegram/prepare").send({}).expect(200);
