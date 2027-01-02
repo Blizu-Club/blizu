@@ -4,7 +4,7 @@ import request from "supertest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as signJwt } from "node:crypto";
 import { confirmTelegramLogin } from "./telegram-app-login.js";
 import { createApp } from "./app.js";
 import { Store } from "./db.js";
@@ -147,6 +147,69 @@ test("native Google start binds server OAuth state and app PKCE challenge", asyn
       .expect(401);
     assert.equal(typeof badVerifier.body.error, "string");
   } finally {
+    await f.cleanup();
+  }
+});
+
+test("native Google callback verifies identity and exchanges a one-time PKCE handoff", async () => {
+  const f = fixture(false, true);
+  const originalFetch = globalThis.fetch;
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = publicKey.export({ format: "jwk" }) as JsonWebKey;
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  let nonce = "";
+  globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://oauth2.googleapis.com/token") {
+      const body = new URLSearchParams(String(init?.body ?? ""));
+      assert.equal(body.get("code"), "google-auth-code");
+      const header = Buffer.from(JSON.stringify({ alg: "RS256", kid: "native-test-key" })).toString("base64url");
+      const claims = Buffer.from(JSON.stringify({
+        iss: "https://accounts.google.com",
+        aud: "test-google-client.apps.googleusercontent.com",
+        exp: Math.floor(Date.now() / 1000) + 300,
+        iat: Math.floor(Date.now() / 1000),
+        nonce,
+        sub: "google-native-subject",
+        email: "native.google@example.test",
+        email_verified: true,
+        name: "Native Google",
+      })).toString("base64url");
+      const unsigned = header + "." + claims;
+      const signature = signJwt("RSA-SHA256", Buffer.from(unsigned), privateKey).toString("base64url");
+      return new Response(JSON.stringify({ id_token: unsigned + "." + signature }), { status: 200 });
+    }
+    if (url === "https://www.googleapis.com/oauth2/v3/certs")
+      return new Response(JSON.stringify({ keys: [{ ...jwk, kid: "native-test-key", alg: "RS256", use: "sig" }] }), { status: 200 });
+    throw new Error("Unexpected mocked fetch URL: " + url);
+  };
+  try {
+    const started = await request(f.app).post("/api/auth/native/google/start")
+      .send({ codeChallenge: challenge }).expect(200);
+    nonce = new URL(started.body.authorizationUrl).searchParams.get("nonce")!;
+    const callback = await request(f.app).get("/api/auth/native/google/callback")
+      .query({ state: started.body.state, code: "google-auth-code" }).redirects(0).expect(302);
+    const callbackUrl = new URL(callback.headers.location);
+    assert.equal(callbackUrl.protocol, "blizu:");
+    assert.equal(callbackUrl.hostname, "auth");
+    assert.equal(callbackUrl.pathname, "/google");
+    const exchanged = await request(f.app).post("/api/auth/native/google/exchange")
+      .send({
+        state: callbackUrl.searchParams.get("state"),
+        code: callbackUrl.searchParams.get("code"),
+        codeVerifier: verifier,
+      }).expect(200);
+    assert.equal(exchanged.body.user.email, "native.google@example.test");
+    assert.equal(exchanged.body.tokenType, "Bearer");
+    await request(f.app).post("/api/auth/native/google/exchange")
+      .send({
+        state: callbackUrl.searchParams.get("state"),
+        code: callbackUrl.searchParams.get("code"),
+        codeVerifier: verifier,
+      }).expect(401);
+  } finally {
+    globalThis.fetch = originalFetch;
     await f.cleanup();
   }
 });
