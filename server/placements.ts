@@ -349,7 +349,7 @@ function deleteProfile(store: Store, userId: string) {
   ).map((row) => row.fileName);
   store.run("DELETE FROM conversations WHERE customerId=? OR providerId=?", userId, userId);
   // The newer listing conversation tables do not cascade from listings/users.
-  store.run("DELETE FROM listing_conversations WHERE customerId=?1 OR providerId=?1", userId);
+  store.run("DELETE FROM listing_conversations WHERE customerId=? OR providerId=?", userId, userId);
   store.run("DELETE FROM listing_moderation WHERE listingId IN (SELECT id FROM listings WHERE providerId=?)", userId);
   store.run("DELETE FROM reports WHERE reporterId=?", userId);
   store.run("DELETE FROM notifications WHERE userId=?", userId);
