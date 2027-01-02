@@ -37,10 +37,11 @@ The Google callback URI must be registered in Google Cloud before enabling the p
 
 Configuration requires `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, and `TELEGRAM_WEBHOOK_SECRET` with the webhook configured.
 
-1. POST `/api/auth/native/telegram/prepare`. The response contains `state`, `botUrl`, and expiry.
-2. Open `botUrl` in Telegram and press Start. The existing bot flow sends a six-digit confirmation code to that Telegram chat.
-3. POST `/api/auth/native/telegram/finish` with `{state,code}`. The code is bound to the state, expires, has a limited number of attempts, and is consumed atomically. The response contains the native token pair and user.
-4. A failed or expired code requires a new prepare request.
+1. POST `/api/auth/native/telegram/prepare`. The response contains a cryptographically random `state`, a private `botUrl`, and expiry. The state is never put in the bot URL or message.
+2. Open `botUrl` in Telegram and press Start. The bot confirms the Telegram identity and sends the user a message. The existing six-digit code remains available for the web flow.
+3. The app polls `POST /api/auth/native/telegram/status` with `{state}`. The response reveals only whether the Telegram confirmation is ready.
+4. Once confirmed, POST `/api/auth/native/telegram/finish` with `{state}`. The server atomically consumes the state-bound confirmation and returns the native token pair and user. A replay or expired state is rejected.
+5. A failed or expired attempt requires a new prepare request.
 
 ## Security notes
 
