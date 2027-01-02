@@ -34,13 +34,13 @@ export function createNativeSession(store: Store, userId: string): NativeTokenPa
   );
   if (restriction) throw new Error("ACCOUNT_RESTRICTED");
   const familyId = randomUUID();
-  store.transaction(() => {
+  return store.transaction(() => {
     store.run(
       "INSERT INTO native_token_families (id,userId,createdAt) VALUES (?,?,?)",
       familyId, userId, now(),
     );
+    return issuePair(store, userId, familyId);
   });
-  return issuePair(store, userId, familyId);
 }
 
 export function rotateNativeRefreshToken(store: Store, refreshToken: string): (NativeTokenPair & { userId: string }) | null {
