@@ -320,9 +320,6 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
       await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
       res.json({ ok: true });
     } catch (error) {
-      // Keep the original failure visible in the CI/server logs while forwarding it
-      // to the shared HTTP error handler.
-      console.error("[PM-105] Profile deletion failed:", error);
       next(error);
     }
   });
@@ -331,9 +328,14 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
 /** Удаляет профиль со всеми объявлениями и перепиской. Возвращает файлы, которые нужно убрать с диска. */
 function deleteProfile(store: Store, userId: string) {
   // В сделках есть вторая сторона, её историю стирать нельзя.
-  for (const table of ["orders", "offers", "requests"]) {
-    const owner = { orders: "customerId=?1 OR providerId=?1", offers: "providerId=?1", requests: "customerId=?1" }[table];
-    if (store.get(`SELECT id FROM ${table} WHERE ${owner}`, userId))
+  for (const table of ["orders", "offers", "requests"] as const) {
+    const owner = {
+      orders: "customerId=? OR providerId=?",
+      offers: "providerId=?",
+      requests: "customerId=?",
+    }[table];
+    const params = table === "orders" ? [userId, userId] : [userId];
+    if (store.get(`SELECT id FROM ${table} WHERE ${owner}`, ...params))
       throw new HttpError(409, "У человека есть заявки, отклики или сделки, поэтому удалить профиль нельзя. Его можно заблокировать.");
   }
   if (store.get("SELECT userId FROM operator_access WHERE userId=?", userId))
