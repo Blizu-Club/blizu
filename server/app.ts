@@ -971,16 +971,17 @@ export function createApp(options: AppOptions = {}) {
       const emailOwner = store.get<{ id: string }>("SELECT id FROM users WHERE email=?", identity.email);
       if (emailOwner)
         throw new HttpError(409, "Этот Google email уже используется другим аккаунтом. Войдите другим способом и привяжите Google в профиле.");
-      userId = randomUUID();
+      const newUserId = randomUUID();
+      userId = newUserId;
       const password = await passwordHash(randomBytes(32).toString("hex"));
       store.transaction(() => {
         store.run(
           "INSERT INTO users (id,name,email,password,city,role,contact,rating,verified,createdAt) VALUES (?,?,?,?,?,?,?,0,?,?)",
-          userId, identity.name, identity.email, password, DEFAULT_CITY, "customer", "", 1, now(),
+          newUserId, identity.name, identity.email, password, DEFAULT_CITY, "customer", "", 1, now(),
         );
         store.run(
           "INSERT INTO auth_identities (provider,providerUserId,userId,createdAt) VALUES ('google',?,?,?)",
-          identity.sub, userId, now(),
+          identity.sub, newUserId, now(),
         );
       });
     }
