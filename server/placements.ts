@@ -305,28 +305,37 @@ export function registerPlacementRoutes(app: Express, store: Store, options: Opt
     }));
   });
 
-  app.delete(`${base}/:id`, ...guard, async (req: AuthRequest, res) => {
-    const { reason } = z.object({
-      reason: z.string().trim().min(10, "Опишите причину: не менее 10 символов.").max(2000),
-    }).strict().parse(req.body);
-    const files = store.transaction(() => {
-      const placement = find(req.params.id);
-      const files = deleteProfile(store, placement.userId);
-      record(req, placement, "delete", reason);
-      return files;
-    });
-    await options.removeListingPhotos(files.photos);
-    await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
-    res.json({ ok: true });
+  app.delete(`${base}/:id`, ...guard, async (req: AuthRequest, res, next) => {
+    try {
+      const { reason } = z.object({
+        reason: z.string().trim().min(10, "Опишите причину: не менее 10 символов.").max(2000),
+      }).strict().parse(req.body);
+      const files = store.transaction(() => {
+        const placement = find(req.params.id);
+        const files = deleteProfile(store, placement.userId);
+        record(req, placement, "delete", reason);
+        return files;
+      });
+      await options.removeListingPhotos(files.photos);
+      await Promise.allSettled(files.attachments.map((name) => rm(resolve(options.uploadDir, "conversations", name), { force: true })));
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
   });
 }
 
 /** Удаляет профиль со всеми объявлениями и перепиской. Возвращает файлы, которые нужно убрать с диска. */
 function deleteProfile(store: Store, userId: string) {
   // В сделках есть вторая сторона, её историю стирать нельзя.
-  for (const table of ["orders", "offers", "requests"]) {
-    const owner = { orders: "customerId=?1 OR providerId=?1", offers: "providerId=?1", requests: "customerId=?1" }[table];
-    if (store.get(`SELECT id FROM ${table} WHERE ${owner}`, userId))
+  for (const table of ["orders", "offers", "requests"] as const) {
+    const owner = {
+      orders: "customerId=? OR providerId=?",
+      offers: "providerId=?",
+      requests: "customerId=?",
+    }[table];
+    const params = table === "orders" ? [userId, userId] : [userId];
+    if (store.get(`SELECT id FROM ${table} WHERE ${owner}`, ...params))
       throw new HttpError(409, "У человека есть заявки, отклики или сделки, поэтому удалить профиль нельзя. Его можно заблокировать.");
   }
   if (store.get("SELECT userId FROM operator_access WHERE userId=?", userId))
@@ -336,9 +345,11 @@ function deleteProfile(store: Store, userId: string) {
   ).flatMap((row) => JSON.parse(row.photos) as string[]);
   const attachments = store.all<{ fileName: string }>(
     `SELECT a.fileName FROM conversation_message_attachments a JOIN conversation_messages m ON m.id=a.messageId
-     JOIN conversations c ON c.id=m.conversationId WHERE c.customerId=?1 OR c.providerId=?1`, userId,
+     JOIN conversations c ON c.id=m.conversationId WHERE c.customerId=? OR c.providerId=?`, userId, userId,
   ).map((row) => row.fileName);
-  store.run("DELETE FROM conversations WHERE customerId=?1 OR providerId=?1", userId);
+  store.run("DELETE FROM conversations WHERE customerId=? OR providerId=?", userId, userId);
+  // The newer listing conversation tables do not cascade from listings/users.
+  store.run("DELETE FROM listing_conversations WHERE customerId=? OR providerId=?", userId, userId);
   store.run("DELETE FROM listing_moderation WHERE listingId IN (SELECT id FROM listings WHERE providerId=?)", userId);
   store.run("DELETE FROM reports WHERE reporterId=?", userId);
   store.run("DELETE FROM notifications WHERE userId=?", userId);
