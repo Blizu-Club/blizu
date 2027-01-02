@@ -662,7 +662,8 @@ export function createApp(options: AppOptions = {}) {
       identity.id,
     ) ?? claimPlacement(store, identity);
     if (linked) {
-      void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
+      if (native) await linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
+      else void linkTelegramChatOnLogin(store, telegramBotToken, linked.userId, identity.id, identity.username);
       const restriction = store.get<{ reason: string }>("SELECT reason FROM account_restrictions WHERE userId=?", linked.userId);
       if (restriction) {
         if (native) throw new HttpError(403, `Аккаунт заблокирован. Причина: ${restriction.reason}`);
@@ -691,7 +692,8 @@ export function createApp(options: AppOptions = {}) {
         identity.id, id, now(),
       );
     });
-    void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
+    if (native) await linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
+    else void linkTelegramChatOnLogin(store, telegramBotToken, id, identity.id, identity.username);
     return native ? issueNativeSession(id) : { user: startSession(res, id) };
   }
   app.post("/api/auth/native/telegram/prepare", authLimiter, (req, res) => {
